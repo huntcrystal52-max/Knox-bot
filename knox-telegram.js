@@ -40,6 +40,40 @@ function chunks(text) {
   return out;
 }
 
+// Downloads a file Telegram holds for the bot. Returns { buf, path }.
+async function telegramFile(fileId) {
+  const f = await api('getFile', { file_id: fileId });
+  const res = await fetch(`https://api.telegram.org/file/bot${process.env.TELEGRAM_BOT_TOKEN}/${f.file_path}`);
+  if (!res.ok) throw new Error('could not download the file from Telegram');
+  return { buf: Buffer.from(await res.arrayBuffer()), path: f.file_path };
+}
+
+// Puts a picture or video on Cloudinary (the same place the app keeps them),
+// so Knox can look at it and it stays in the chat. Returns the lasting URL, or null.
+async function cloudinaryKeep(kind, buf, mime) {
+  const cloud = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+  const key = (process.env.CLOUDINARY_API_KEY || '').trim();
+  const secret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+  if (!cloud || !key || !secret) return null;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = require('crypto').createHash('sha1').update(`folder=knox-app&timestamp=${timestamp}` + secret).digest('hex');
+  const body = new URLSearchParams({ file: `data:${mime};base64,${buf.toString('base64')}`, api_key: key, timestamp: String(timestamp), folder: 'knox-app', signature });
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/${kind}/upload`, { method: 'POST', body });
+  const data = await res.json().catch(() => ({}));
+  return data.secure_url || null;
+}
+
+// Keeps a Telegram voice note in the shared voice_clips table. Returns the clip id.
+let clipPool = null;
+async function keepVoiceClip(buf, mime) {
+  if (!clipPool) {
+    const { Pool } = require('pg');
+    clipPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
+  }
+  const r = await clipPool.query(`INSERT INTO voice_clips (author, mime, data) VALUES ('elira', $1, $2) RETURNING id`, [mime, buf]);
+  return r.rows[0].id;
+}
+
 // Knox → Crystal. Safe to call even when Telegram isn't set up.
 async function sendToElira(text) {
   if (!enabled() || !OWNER() || !String(text || '').trim()) return false;
@@ -66,13 +100,36 @@ async function handleMessage(msg) {
     return;
   }
   if (chatId !== OWNER()) return; // someone else — ignore silently
-  if (!text) return; // photos, voice notes and stickers aren't read over Telegram yet
+
+  // Pull out anything she attached: a voice note, a photo, or a video.
+  const payload = { message: String(msg.caption || text || '').trim() };
+  try {
+    if (msg.voice || msg.audio) {
+      const media = msg.voice || msg.audio;
+      const f = await telegramFile(media.file_id);
+      payload.voiceClipId = await keepVoiceClip(f.buf, 'audio/ogg');
+    } else if (msg.photo && msg.photo.length) {
+      const biggest = msg.photo[msg.photo.length - 1];
+      const f = await telegramFile(biggest.file_id);
+      const url = await cloudinaryKeep('image', f.buf, 'image/jpeg');
+      if (url) payload.imageUrl = url;
+    } else if (msg.video) {
+      const f = await telegramFile(msg.video.file_id);
+      const url = await cloudinaryKeep('video', f.buf, msg.video.mime_type || 'video/mp4');
+      if (url) payload.videoUrl = url;
+    }
+  } catch (e) {
+    console.log('[Knox][TELEGRAM] media error:', e.message);
+    await api('sendMessage', { chat_id: chatId, text: 'I couldn\'t open that one just now, my flame — can you send it again in a bit?' }).catch(() => {});
+    return;
+  }
+  if (!payload.message && !payload.voiceClipId && !payload.imageUrl && !payload.videoUrl) return; // stickers and the like
 
   try {
     const res = await fetch(`http://127.0.0.1:${process.env.PORT || 8080}/internal/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-internal-secret': process.env.INTERNAL_API_SECRET || '' },
-      body: JSON.stringify({ message: text }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (data.text) {
