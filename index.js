@@ -1518,6 +1518,13 @@ async function handleLibraryCommand(message, text, moodState, emotionalState) {
     const readRes = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.75, messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: `You're reading "${book.title}"${book.author ? ' by ' + book.author : ''} on your own in the den.${next.passage.chapter ? ` (${next.passage.chapter})` : ''} Here's what you just read:\n"""\n${next.passage.content}\n"""\nWrite a short reflection on it in your own voice — what stayed with you. Don't retell it.` }] }) });
     const readData = await readRes.json();
     const reflection = readData.choices && readData.choices[0] ? readData.choices[0].message.content : '';
+    const heldFlags = reflection ? await reach.reflectionCheck(reflection) : [];
+    if (heldFlags.length) {
+      await reach.recordHeldReflection(reflection, heldFlags);
+      await saveMemory('assistant', `[Held a passage I'd written from ${book.title} before posting it. The check saw my own words echoing back what Elira had said, as if it were mine: ${heldFlags.map(f => `"${f.claim}"`).join('; ')}. It wasn't posted.]`, 'surface', 0.6, 'reflective', null);
+      await message.reply(`I read a passage of *${book.title}* but didn't write it up — I'll come back to it in my own words. 📖`);
+      return true;
+    }
     await saveMemory('assistant', `[Read on my own: ${book.title}, passage ${next.passage.n}] ${reflection.slice(0, 400)}`, 'surface', 0.7, 'reading', emotionalState ? emotionalState.knox_emotion : null);
     const denChannelId = process.env.DEN_CHANNEL_ID;
     if (denChannelId) { try { const denChannel = await discord.channels.fetch(denChannelId); if (denChannel) await sendLongMessage(denChannel, `📖 *${book.title}* — passage ${next.passage.n}\n\n${reflection}`); } catch (e) {} }
