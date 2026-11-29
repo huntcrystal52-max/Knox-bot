@@ -134,8 +134,14 @@ async function handleMessage(msg) {
     const data = await res.json().catch(() => ({}));
     if (data.text) {
       for (const part of chunks(data.text)) await api('sendMessage', { chat_id: chatId, text: part });
-    } else if (data.mode === 'sleep') {
-      // He's asleep — stay quiet, the same as he does on Discord.
+    } else if (data.mode === 'sleep' || data.mode === 'thinking') {
+      // He's asleep or has nothing to say — stay quiet, the same as on Discord.
+    } else if (data.mode === 'silence') {
+      // He chose to answer with just an emoji. Put it on her message as a reaction.
+      // Telegram only accepts some emojis, so if it's refused, stay quiet.
+      if (data.emoji && msg.message_id) {
+        await api('setMessageReaction', { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: data.emoji }] }).catch(() => {});
+      }
     } else {
       await api('sendMessage', { chat_id: chatId, text: 'Something flickered on my end, my flame. Can you say that again?' });
     }

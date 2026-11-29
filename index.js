@@ -387,7 +387,7 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
           // app, just report the mode and let the frontend decide how to
           // show it.
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ text: null, mode: result.mode || 'speak', heard: heard ? message : null }));
+          res.end(JSON.stringify({ text: null, mode: result.mode || 'speak', emoji: result.emoji || null, heard: heard ? message : null }));
           return;
         }
 
