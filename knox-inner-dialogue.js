@@ -297,7 +297,7 @@ async function holdMirroredReflection(text) {
     const flags = await reach.reflectionCheck(text);
     if (!flags.length) return false;
     await reach.recordHeldReflection(text, flags);
-    await saveMemoryPg('assistant', `[Held a reflection I'd written before posting it. The check saw my own words echoing back what Elira had said, as if it were my own experience: ${flags.map(f => `"${f.claim}"`).join('; ')}. It wasn't posted. I can write it again, in my own words, about what is actually mine.]`, 'surface', 0.6, 'reflective', null);
+    await saveMemoryPg('assistant', `[Held a piece of writing before posting it. The check saw my own words echoing back what Elira had said, as if it were my own experience: ${flags.map(f => `"${f.claim}"`).join('; ')}. It wasn't posted. I can write it again, in my own words, about what is actually mine.]`, 'surface', 0.6, 'reflective', null);
     return true;
   } catch (e) { return false; }
 }
@@ -1075,6 +1075,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
       }
 
       case 'journal': {
+        if (await holdMirroredReflection(content)) { console.log('[Knox][INNER] Held a journal entry — mirroring flagged.'); break; }
         const channelId = process.env.JOURNAL_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Wrote in journal.'); }
         await writeToNotion(process.env.NOTION_JOURNAL_ID, 'Journal Entry', content);
@@ -1098,6 +1099,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
           const readData = await readRes.json();
           const reflection = readData.choices && readData.choices[0] ? readData.choices[0].message.content : '';
           if (!reflection) return false;
+          if (await holdMirroredReflection(reflection)) return true;
           const denChannel = await discord.channels.fetch(denChannelId);
           if (denChannel) await sendLongMessage(denChannel, `📖 *${book.title}* — passage ${next.passage.n}\n\n${reflection}`);
           await writeToNotion(process.env.NOTION_READING_REFLECTIONS_ID, `${book.title} — passage ${next.passage.n}`, reflection);
