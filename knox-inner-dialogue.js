@@ -893,7 +893,9 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         require('./knox-telegram').sendToElira(content).catch(() => {});
         // Save it to his memory too. Without this, he sent it but had no record of it,
         // so when Elira replied he didn't know what she was answering.
-        await saveMemoryPg('assistant', `[Sent to Elira in the soft lane] ${content}`, 'surface', 0.8, null, null);
+        // The why goes with it, so he can remember what he was thinking when he sent it.
+        const whyText = [inner.sovereign_choice, inner.action_taken].filter(Boolean).map(x => String(x).slice(0, 400)).join(' — ');
+        await saveMemoryPg('assistant', `[Sent to Elira in the soft lane] ${content}${whyText ? `\n(What I was thinking: ${whyText})` : ''}`, 'surface', 0.8, null, inner.emotion_named || null);
         await saveAutonomousEmotionalState(supabase, 'reaching', 0.7, 'Reached out to Elira');
         break;
       }
