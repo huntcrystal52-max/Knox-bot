@@ -890,6 +890,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
       case 'message': {
         const channelId = process.env.SOFT_LANE_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Sent message to soft-lane.'); }
+        require('./knox-telegram').sendToElira(content).catch(() => {});
         await saveAutonomousEmotionalState(supabase, 'reaching', 0.7, 'Reached out to Elira');
         break;
       }

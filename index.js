@@ -996,6 +996,7 @@ Elira says: ${said}`;
 
 spotifyHttpServer.listen(process.env.PORT || 8080, '0.0.0.0', () => {
   console.log('[Knox][HTTP] Listening on 0.0.0.0:' + (process.env.PORT || 8080));
+  try { require('./knox-telegram').start(); } catch (e) { console.log('[Knox][TELEGRAM] start error:', e.message); }
 });
 
 
