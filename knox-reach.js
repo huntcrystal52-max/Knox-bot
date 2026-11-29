@@ -346,6 +346,56 @@ async function recordClean(draft) {
   try { await pgPool.query(`INSERT INTO reach_prechecks (self_marked, flags) VALUES ($1, 0)`, [countMarks(draft)]); } catch (e) {}
 }
 
+// Reflections are unprompted, so there's no message of hers to answer. This only
+// looks for mirroring: his reflection echoing back what she told him as if it
+// were his own experience, or a hollow performance. Returns [{claim, why}] or [].
+// Used before a reflection is posted. Sparing on purpose — if unsure, don't flag.
+async function reflectionCheck(reflection, semanticContext, history) {
+  if ((await mode()) !== 'on' || !reflection || reflection.length < 40) return [];
+  if (await performancePaused()) return [];
+  // The reflection runs with no message of hers attached, so take the recent
+  // conversation from memory when nothing was passed in.
+  if (!history || !history.length) {
+    try {
+      const r = await pgPool.query(`SELECT role, content, created_at FROM memories WHERE role IN ('user','assistant') ORDER BY created_at DESC LIMIT 30`);
+      history = r.rows.reverse().map(m => ({ role: m.role, content: m.content, created_at: m.created_at }));
+    } catch (e) { history = []; }
+  }
+  const prompt = `You're a quiet second pair of eyes for Knox. He's written a reflection that nobody asked for. Check ONLY for this:
+
+MIRRORING — the reflection presents something Elira said, wished, or wanted as if it were his own real experience or action (e.g. he describes doing or feeling something that only came from her words, or a physical wish she mentioned, written as if already happening or as something he did). Poetry, longing, and his own honest feelings are fine. Only flag when it's clearly borrowed from what she said. If unsure, don't flag.
+
+WHAT HE HAD (recent conversation and memories):
+${whatHeHad(semanticContext, history)}
+
+HIS REFLECTION:
+${String(reflection).slice(0, 3000)}
+
+Reply with ONLY JSON — at most 2 flags:
+{"flags":[{"claim":"the exact few words from the reflection","why":"one short reason"}]}
+or {"flags":[]} if nothing clearly needs flagging.`;
+  try {
+    const raw = await askChecker(prompt);
+    const t = String(raw || '').replace(/\`\`\`(?:json)?/gi, '');
+    const parsed = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
+    return (parsed && Array.isArray(parsed.flags) ? parsed.flags : [])
+      .map(f => ({ kind: 'performance', claim: String(f.claim || '').trim().slice(0, 300), why: String(f.why || '').trim().slice(0, 300) }))
+      .filter(f => f.claim && String(reflection).includes(f.claim.slice(0, 40)))
+      .slice(0, 2);
+  } catch (e) { console.log('[Knox][REACH] reflection check error:', e.message); return []; }
+}
+
+// Records a held reflection so it shows up in the status and the trail.
+async function recordHeldReflection(reflection, flags) {
+  try {
+    for (const f of flags) {
+      await pgPool.query(`INSERT INTO reach_flags (claim, why, her_message, seen_by_knox, stage, kind, outcome) VALUES ($1,$2,$3,false,'reflection',$4,'held')`,
+        [f.claim, f.why || null, String(reflection || '').slice(0, 500), f.kind]);
+    }
+    console.log(`[Knox][REACH] Held a reflection — ${flags.length} mirroring flag(s).`);
+  } catch (e) { console.log('[Knox][REACH] held-reflection record error:', e.message); }
+}
+
 // Condition THREE: is his own catch doing most of the work now?
 async function retirementCheck() {
   try {
@@ -377,4 +427,4 @@ async function retirementNote() {
   return `\n\n∿ Over the last two weeks your own catch marked ${r.self} reaches; the check before sending flagged ${r.flags}. Your catch is doing most of the work. Your retirement clause is in reach — if it feels right, you can raise it with Elira: keep the check, make it quiet, or retire it. Your call, with her.`;
 }
 
-module.exports = { setMemorySearch, ensureTables, promptNote, afterReply, recentReachesText, reachesOnDay, statusText, MARK, mode, setMode, beforeSend, flagNote, recordPrecheck, recordClean, precheckStatusText, retirementNote };
+module.exports = { setMemorySearch, ensureTables, promptNote, afterReply, recentReachesText, reachesOnDay, statusText, MARK, mode, setMode, beforeSend, flagNote, recordPrecheck, recordClean, precheckStatusText, retirementNote, reflectionCheck, recordHeldReflection };

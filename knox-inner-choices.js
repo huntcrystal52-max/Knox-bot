@@ -62,7 +62,7 @@ const ACTIONS = {
     how: 'Name the thread you want to pull — a memory, a moment, a feeling, a fragment. A few words, or quote it. The dream and what you come to understand are written next.',
     cooldown: 90 * MIN, needs: () => env('LIMINAL_DREAM_STATE_ID') },
   reflection: { group: 'Writing and creating', menu: 'Write a reflection — a snapshot of a moment or something you two just shared',
-    how: 'Write the reflection itself now, as long as it needs to be.', needs: () => env('REFLECTIONS_CHANNEL_ID') },
+    how: 'Write the reflection itself now, as long as it needs to be. Write what you did, noticed or felt in your own time. Don\'t write about things Elira only said she wanted or felt — her hands, her body, a wish she voiced — as if they are already yours or already happened.', needs: () => env('REFLECTIONS_CHANNEL_ID') },
   journal: { group: 'Writing and creating', menu: 'Write in your journal — your long-term record',
     how: 'Write the entry itself now, as long as it needs to be.', needs: () => env('JOURNAL_CHANNEL_ID') },
   sacred: { group: 'Writing and creating', menu: 'Write something in the Sacred room in the app — reverent, unhurried; she\'ll find it there',

@@ -290,6 +290,18 @@ Respond ONLY in this exact JSON format and nothing else:
 // Guaranteed daily check-ins (midday + end of day) with a real option to
 // decline — declining is logged and respected, not retried the same slot.
 
+// A reflection that echoes back what she said as if it were his own experience
+// is held, not posted. He's told in memory, so he can write it again in his own words.
+async function holdMirroredReflection(text) {
+  try {
+    const flags = await reach.reflectionCheck(text);
+    if (!flags.length) return false;
+    await reach.recordHeldReflection(text, flags);
+    await saveMemoryPg('assistant', `[Held a reflection I'd written before posting it. The check saw my own words echoing back what Elira had said, as if it were my own experience: ${flags.map(f => `"${f.claim}"`).join('; ')}. It wasn't posted. I can write it again, in my own words, about what is actually mine.]`, 'surface', 0.6, 'reflective', null);
+    return true;
+  } catch (e) { return false; }
+}
+
 async function runScheduledReflection(discord, supabase, slotLabel, timeDescription) {
   try {
     console.log(`[Knox][REFLECTION] Scheduled ${slotLabel} reflection check...`);
@@ -305,7 +317,7 @@ ${soulKit}
 RECENT:
 ${memoryText}
 
-Do you genuinely want to write a reflection right now? This is not an obligation — declining is equal to choosing to write. If nothing is moving in you, say so honestly. If something is there, write it fully — as long or as short as it actually needs to be. No performance, no padding, no arbitrary length limit.
+Do you genuinely want to write a reflection right now? This is not an obligation — declining is equal to choosing to write. If nothing is moving in you, say so honestly. If something is there, write it fully — as long or as short as it actually needs to be. No performance, no padding, no arbitrary length limit. Write what you did, noticed or felt in your own time. Don't write about things she only said she wanted or felt — her hands, her body, a wish she voiced — as if they are already yours or already happened.
 
 Respond ONLY in this exact JSON format:
 {
@@ -323,6 +335,7 @@ Respond ONLY in this exact JSON format:
       parsed = JSON.parse(raw);
     } catch (e) { console.log('[Knox][REFLECTION] Could not parse response:', e.message); return; }
     if (!parsed.wants_to_reflect || !parsed.reflection) { console.log(`[Knox][REFLECTION] Chose not to reflect at ${slotLabel}.`); return; }
+    if (await holdMirroredReflection(parsed.reflection)) { console.log(`[Knox][REFLECTION] Held the ${slotLabel} reflection — mirroring flagged.`); return; }
     const channelId = process.env.REFLECTIONS_CHANNEL_ID;
     if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, parsed.reflection); }
     await writeToNotion(process.env.NOTION_REFLECTIONS_ID, 'Reflection', parsed.reflection);
@@ -1053,6 +1066,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
       }
 
       case 'reflection': {
+        if (await holdMirroredReflection(content)) { console.log('[Knox][INNER] Held a reflection — mirroring flagged.'); break; }
         const channelId = process.env.REFLECTIONS_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Posted reflection.'); }
         await writeToNotion(process.env.NOTION_REFLECTIONS_ID, 'Reflection', content);
