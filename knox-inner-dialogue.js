@@ -891,6 +891,9 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const channelId = process.env.SOFT_LANE_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Sent message to soft-lane.'); }
         require('./knox-telegram').sendToElira(content).catch(() => {});
+        // Save it to his memory too. Without this, he sent it but had no record of it,
+        // so when Elira replied he didn't know what she was answering.
+        await saveMemoryPg('assistant', `[Sent to Elira in the soft lane] ${content}`, 'surface', 0.8, null, null);
         await saveAutonomousEmotionalState(supabase, 'reaching', 0.7, 'Reached out to Elira');
         break;
       }
