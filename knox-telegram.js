@@ -14,15 +14,29 @@ const enabled = () => Boolean(process.env.TELEGRAM_BOT_TOKEN);
 let offset = 0;
 let running = false;
 
+// Every request has a time limit. Without one, a connection that hung without
+// failing would leave the bot waiting forever, and Telegram would go quiet
+// until the next redeploy. getUpdates waits up to 25 s by design, so it gets 40.
 async function api(method, body) {
-  const res = await fetch(`${API()}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!data.ok) throw new Error(data.description || `Telegram ${method} failed`);
-  return data.result;
+  const limitMs = method === 'getUpdates' ? 40000 : 30000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), limitMs);
+  try {
+    const res = await fetch(`${API()}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!data.ok) throw new Error(data.description || `Telegram ${method} failed`);
+    return data.result;
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(`Telegram ${method} took too long — trying again`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Telegram caps a message at 4096 characters; split on paragraph breaks where possible.
