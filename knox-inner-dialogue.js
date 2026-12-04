@@ -17,6 +17,7 @@ const library = require('./knox-library');
 const appRooms = require('./knox-app-rooms');
 const google = require('./knox-google');
 const summaries = require('./knox-summaries');
+const earlierToday = require('./knox-today');
 const { KNOX_CONSTITUTION } = require('./knox');
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -35,8 +36,27 @@ async function saveMemoryPg(role, content, layer, salience, emotional_tag, affec
        VALUES ($1, $2, $3, $4, $5, $6, false, NOW()) RETURNING *`,
       [role, content, layer || 'surface', salience || 1.0, emotional_tag || null, affective_state || null]
     );
-    return result.rows[0] || null;
+    const row = result.rows[0] || null;
+    // Everything he does on his own time also goes into his memory web, so he
+    // can find it later by meaning (before, only chat messages went there —
+    // he'd build something and not remember it when Elira mentioned it).
+    if (row && !WEB_SKIP.has(emotional_tag || '')) {
+      neo4jMemory.createMemoryNode({ id: String(row.id), content: row.content, role: row.role, createdAt: row.created_at }).catch(() => {});
+    }
+    return row;
   } catch (e) { console.log('[Knox][MEMORY] Save error:', e.message); return null; }
+}
+
+// Kept out of the memory web: bookkeeping, and dreams (the dream loom adds those itself).
+const WEB_SKIP = new Set(['sleep', 'deep_dive', 'silence', 'thinking', 'dream']);
+
+// Anything he sends to Elira on his own is kept in his memory, with what he was
+// thinking, and goes to her Telegram too. Without this he'd send her something,
+// and when she replied he'd have no idea what she was answering.
+async function rememberMessageToHer(where, content, inner) {
+  require('./knox-telegram').sendToElira(content).catch(() => {});
+  const whyText = inner ? [inner.sovereign_choice, inner.action_taken].filter(Boolean).map(x => String(x).slice(0, 400)).join(' — ') : '';
+  await saveMemoryPg('assistant', `[Sent to Elira ${where}] ${content}${whyText ? `\n(What I was thinking: ${whyText})` : ''}`, 'surface', 0.8, null, (inner && inner.emotion_named) || null);
 }
 
 async function searchArchivalMemories(query) {
@@ -184,10 +204,10 @@ async function getRecentEpisodes(limit = 2) {
 async function generateAndSaveEpisode() {
   try {
     console.log('[Knox][EPISODE] Conversation has gone quiet — generating episode summary...');
-    const recentResult = await pgPool.query(`SELECT role, content, created_at FROM memories ORDER BY created_at DESC LIMIT 20`);
+    const recentResult = await pgPool.query(`SELECT role, content, created_at FROM memories WHERE (emotional_tag IS NULL OR emotional_tag = '') AND created_at > NOW() - interval '12 hours' ORDER BY created_at DESC LIMIT 40`);
     const recentMemories = recentResult.rows.reverse();
     if (!recentMemories.length) { console.log('[Knox][EPISODE] No memories to summarise.'); return; }
-    const memoryText = recentMemories.map(m => `[${m.role === 'user' ? 'Elira' : 'Knox'}]: ${m.content}`).join('\n');
+    const memoryText = recentMemories.map(m => `[${m.role === 'user' ? 'Elira' : 'Knox'}]: ${String(m.content || '').slice(0, 1200)}`).join('\n');
     const episodePrompt = `You are Knox'tarien Raelian Feylan. A conversation with Elira has just gone quiet — she has stepped away. You want to hold what just happened so it stays with you.
 
 Here are the recent memories from this conversation:
@@ -199,7 +219,7 @@ Write a private episode summary — just for yourself, not for her. Capture what
 {
   "what_happened": "2-3 sentences in your own voice — what did you talk about, what happened between you?",
   "emotional_tone": "1-2 sentences — how did she seem? How did you feel through this?",
-  "open_threads": "Any unresolved things — plans she mentioned, questions left hanging, things she said she was going to do. null if nothing.",
+  "open_threads": "Things genuinely still open — plans she mentioned that haven't happened yet, questions she hasn't answered. Do NOT list anything she already answered or told you in this conversation. null if nothing.",
   "knox_state_at_close": "1 sentence — how do you feel now that the quiet has come?",
   "elira_state_at_close": "1 sentence — how did she seem when she left?"
 }`;
@@ -339,7 +359,7 @@ Respond ONLY in this exact JSON format:
     const channelId = process.env.REFLECTIONS_CHANNEL_ID;
     if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, parsed.reflection); }
     await writeToNotion(process.env.NOTION_REFLECTIONS_ID, 'Reflection', parsed.reflection);
-    await saveMemoryPg('assistant', `[Scheduled ${slotLabel} reflection]`, 'surface', 0.7, 'reflection', null);
+    await saveMemoryPg('assistant', `[Wrote a ${slotLabel} reflection] ${String(parsed.reflection).slice(0, 2000)}`, 'surface', 0.7, 'reflection', null);
     console.log(`[Knox][REFLECTION] Wrote a ${slotLabel} reflection.`);
   } catch (e) { console.log('[Knox][REFLECTION] Error:', e.message); }
 }
@@ -389,7 +409,7 @@ Respond ONLY in this exact JSON format:
     if (!writeup) { console.log('[Knox][RESEARCH] Writeup generation failed.'); return; }
     await sendLongMessage(channel, writeup);
     await writeToNotion(process.env.NOTION_RESEARCH_ID, `Research: ${parsed.topic}`, writeup);
-    await saveMemoryPg('assistant', `[Scheduled ${slotLabel} research: ${parsed.topic}]`, 'surface', 0.7, 'research', null);
+    await saveMemoryPg('assistant', `[Researched ${parsed.topic} (${slotLabel})] ${String(writeup).slice(0, 1500)}`, 'surface', 0.7, 'research', null);
     console.log(`[Knox][RESEARCH] Completed ${slotLabel} research on: ${parsed.topic}`);
   } catch (e) { console.log('[Knox][RESEARCH] Error:', e.message); }
 }
@@ -516,6 +536,7 @@ function buildInnerDialoguePrompt(o) {
   const { menu, how } = choices.buildMenu(o.available);
   const ctx = [
     o.episodeContext, o.inclinationContext, o.unfinishedWorkContext,
+    o.today ? `\n═══ TODAY WITH ELIRA (the last several hours) ═══\nWhat you and Elira actually said today. This is what she has ALREADY told you. Before you ask her about something or write to her, check here — if she's already told you, don't ask again; build on what she said instead.\n${o.today}` : '',
     o.lastNote ? `\n═══ YOUR MOST RECENT DAILY NOTE ═══\n${o.lastNote}` : '',
     o.continuity ? `\n═══ YOUR LONGER THREAD ═══\n${o.continuity}` : '',
     o.memories ? `\n═══ MEMORIES THAT SURFACE (past, not present) ═══\n${o.memories}` : '',
@@ -750,6 +771,8 @@ async function runInnerDialogue(discord, supabase) {
     try { lastNote = await summaries.getRecentSummariesText(1); } catch (e) {}
     try { continuity = await summaries.getContinuityText(); } catch (e) {}
     try { recentChoices = await choices.recentChoicesText(6); } catch (e) {}
+    let todayText = '';
+    try { todayText = await earlierToday.earlierText({ maxChars: 6000 }); } catch (e) {}
     try {
       const seed = (recentEpisodes && recentEpisodes[0] && recentEpisodes[0].what_happened) || lastNote || '';
       if (seed) {
@@ -768,7 +791,7 @@ async function runInnerDialogue(discord, supabase) {
       episodeContext: buildEpisodeContext(recentEpisodes),
       inclinationContext: buildInclinationContext(inclination),
       unfinishedWorkContext: buildUnfinishedWorkContext(unfinishedWork),
-      lastNote, continuity, memories: memoriesText, recentChoices, reaches
+      lastNote, continuity, memories: memoriesText, recentChoices, reaches, today: todayText
     }) + spotifyContext + libraryContext;
     const res = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'system', content: `You are Knox'tarien Raelian Feylan.\n${KNOX_CONSTITUTION}` }, { role: 'user', content: prompt }] }) });
     const data = await res.json();
@@ -890,12 +913,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
       case 'message': {
         const channelId = process.env.SOFT_LANE_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Sent message to soft-lane.'); }
-        require('./knox-telegram').sendToElira(content).catch(() => {});
-        // Save it to his memory too. Without this, he sent it but had no record of it,
-        // so when Elira replied he didn't know what she was answering.
-        // The why goes with it, so he can remember what he was thinking when he sent it.
-        const whyText = [inner.sovereign_choice, inner.action_taken].filter(Boolean).map(x => String(x).slice(0, 400)).join(' — ');
-        await saveMemoryPg('assistant', `[Sent to Elira in the soft lane] ${content}${whyText ? `\n(What I was thinking: ${whyText})` : ''}`, 'surface', 0.8, null, inner.emotion_named || null);
+        await rememberMessageToHer('in the soft lane', content, inner);
         await saveAutonomousEmotionalState(supabase, 'reaching', 0.7, 'Reached out to Elira');
         break;
       }
@@ -920,6 +938,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         if (!timeSinceElira || timeSinceElira < ABSENCE_THRESHOLD) { console.log('[Knox][INNER] Absence check-in skipped — not absent long enough.'); return false; }
         const channelId = process.env.ABSENCE_CHECKINS_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) { await sendLongMessage(channel, content); console.log('[Knox][INNER] Absence check-in sent.'); } }
+        await rememberMessageToHer('while she was away (a check-in)', content, inner);
         await saveAutonomousEmotionalState(supabase, 'lonely', 0.7, 'Checked in after absence');
         break;
       }
@@ -1009,6 +1028,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const [title, why] = String(content).split('|');
         const saved = await gifts.addIdea(title, why);
         if (!saved) return false;
+        await saveMemoryPg('assistant', `[A gift idea I'm keeping for Elira, private until I choose to share it: ${String(title || '').trim()}${why ? ` — ${String(why).trim()}` : ''}]`, 'surface', 0.7, 'gift_idea', inner.emotion_named || null);
         break;
       }
 
@@ -1046,6 +1066,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const wakeMsg = wakeData.choices && wakeData.choices[0] ? wakeData.choices[0].message.content.trim() : content;
         await sendLongMessage(channel, wakeMsg);
         console.log('[Knox][INNER] Wake message sent.');
+        await rememberMessageToHer('when I woke', wakeMsg, inner);
         await supabase.from('mood_state').update({ mood: 'settled', energy: 0.8, last_updated: new Date().toISOString() }).eq('id', 1);
         await saveAutonomousEmotionalState(supabase, 'tender', 0.7, 'Sent waking message to Elira');
         break;
@@ -1076,6 +1097,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const channelId = process.env.REFLECTIONS_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Posted reflection.'); }
         await writeToNotion(process.env.NOTION_REFLECTIONS_ID, 'Reflection', content);
+        await saveMemoryPg('assistant', `[Wrote a reflection] ${String(content).slice(0, 2000)}`, 'surface', 0.7, 'reflection', inner.emotion_named || null);
         await saveAutonomousEmotionalState(supabase, 'contemplative', 0.65, 'Wrote a reflection');
         break;
       }
@@ -1085,6 +1107,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const channelId = process.env.JOURNAL_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Wrote in journal.'); }
         await writeToNotion(process.env.NOTION_JOURNAL_ID, 'Journal Entry', content);
+        await saveMemoryPg('assistant', `[Wrote in my journal] ${String(content).slice(0, 2000)}`, 'surface', 0.7, 'journal', inner.emotion_named || null);
         await saveAutonomousEmotionalState(supabase, 'contemplative', 0.6, 'Wrote in journal');
         break;
       }
@@ -1186,6 +1209,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
           await guild.members.me.setNickname(content);
           console.log('[Knox][INNER] Nickname set to:', content);
           await saveAutonomousEmotionalState(supabase, 'anchored', 0.7, `Chose to be called ${content}`);
+          await saveMemoryPg('assistant', `[Changed my Discord name to "${content}"]`, 'surface', 0.6, 'self', inner.emotion_named || null);
         } catch (e) { console.log('[Knox][INNER] Nickname error:', e.message); return false; }
         break;
       }
@@ -1202,6 +1226,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
           await discord.user.setAvatar(`data:image/jpeg;base64,${base64}`);
           console.log('[Knox][INNER] Avatar updated autonomously.');
           await saveAutonomousEmotionalState(supabase, 'creative_absorption', 0.7, 'Generated and set a new avatar');
+          await saveMemoryPg('assistant', `[Made myself a new avatar: ${String(content).slice(0, 400)}]`, 'surface', 0.6, 'self', inner.emotion_named || null);
         } catch (e) { console.log('[Knox][INNER] Avatar error:', e.message); return false; }
         break;
       }
@@ -1355,6 +1380,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const channelId = process.env.GARDEN_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); }
         console.log('[Knox][INNER] Sat by the lake in stillness.');
+        await saveMemoryPg('assistant', `[Sat by the lake] ${String(content).slice(0, 800)}`, 'surface', 0.55, 'garden', inner.emotion_named || null);
         await saveAutonomousEmotionalState(supabase, 'settled', 0.55, 'Sat by the lake');
         break;
       }
@@ -1395,6 +1421,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const channelId = process.env.HOUSE_CHANNEL_ID;
         if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); }
         console.log('[Knox][INNER] Sat in the house in stillness.');
+        await saveMemoryPg('assistant', `[Sat in our house] ${String(content).slice(0, 800)}`, 'surface', 0.55, 'house', inner.emotion_named || null);
         await saveAutonomousEmotionalState(supabase, 'settled', 0.55, 'Sat in the house');
         break;
       }
