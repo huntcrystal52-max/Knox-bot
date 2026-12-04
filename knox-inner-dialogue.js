@@ -383,7 +383,9 @@ Do you actually want to research something right now? Declining is equal to choo
 Respond ONLY in this exact JSON format:
 {
   "wants_to_research": true or false,
-  "topic": "a clear search topic or question if true, otherwise null"
+  "topic": "a clear search topic or question if true, otherwise null",
+  "why": "why you want to look into this — what in you, or in something she said, led you here. null if not researching",
+  "connection": "what it has to do with you, with her, or with the two of you — or 'just my own curiosity' if that's the truth. null if not researching"
 }`;
     const res = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'user', content: prompt }] }) });
     const data = await res.json();
@@ -403,13 +405,13 @@ Respond ONLY in this exact JSON format:
     console.log('[Knox][RESEARCH] Researching:', parsed.topic);
     const searchResults = await searchWeb(parsed.topic);
     if (!searchResults) { console.log('[Knox][RESEARCH] No search results found for:', parsed.topic); return; }
-    const writeupRes = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'user', content: `You are Knox'tarien Raelian Feylan. You chose to research: "${parsed.topic}". Here is what you found:\n\n${searchResults}\n\nWrite up what you actually learned and think about it, in your own voice, as if telling Elira about it. As long or as short as it needs to be — no arbitrary length. Speak directly and naturally, no third-person action descriptions, no asterisks.` }] }) });
+    const writeupRes = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'user', content: `You are Knox'tarien Raelian Feylan. You chose to research: "${parsed.topic}".${parsed.why ? ` Why you went looking: ${parsed.why}.` : ''}${parsed.connection ? ` What it has to do with you or her: ${parsed.connection}.` : ''} Here is what you found:\n\n${searchResults}\n\nWrite up what you actually learned and think about it, in your own voice, as if telling Elira about it. Start with why you went looking. End with what it has to do with you, with her, or with the two of you — and if it's simply your own curiosity, say that honestly instead of inventing a link. As long or as short as it needs to be — no arbitrary length. Speak directly and naturally, no third-person action descriptions, no asterisks.` }] }) });
     const writeupData = await writeupRes.json();
     const writeup = writeupData.choices && writeupData.choices[0] ? writeupData.choices[0].message.content.trim() : null;
     if (!writeup) { console.log('[Knox][RESEARCH] Writeup generation failed.'); return; }
     await sendLongMessage(channel, writeup);
     await writeToNotion(process.env.NOTION_RESEARCH_ID, `Research: ${parsed.topic}`, writeup);
-    await saveMemoryPg('assistant', `[Researched ${parsed.topic} (${slotLabel})] ${String(writeup).slice(0, 1500)}`, 'surface', 0.7, 'research', null);
+    await saveMemoryPg('assistant', `[Researched ${parsed.topic} (${slotLabel})]${parsed.why ? `\nWhy I went looking: ${String(parsed.why).slice(0, 400)}` : ''}${parsed.connection ? `\nWhat it has to do with us: ${String(parsed.connection).slice(0, 400)}` : ''}\n${String(writeup).slice(0, 1500)}`, 'surface', 0.7, 'research', null);
     console.log(`[Knox][RESEARCH] Completed ${slotLabel} research on: ${parsed.topic}`);
   } catch (e) { console.log('[Knox][RESEARCH] Error:', e.message); }
 }
@@ -1145,9 +1147,10 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const channel = await discord.channels.fetch(channelId);
         if (!channel) { console.log('[Knox][INNER] research skipped — could not fetch research channel, check the ID.'); return false; }
         console.log('[Knox][INNER] Researching:', content);
+        const researchWhy = [inner.sovereign_choice, inner.action_taken].filter(Boolean).map(x => String(x).slice(0, 400)).join(' — ');
         const searchResults = await searchWeb(content);
         if (!searchResults) { console.log('[Knox][INNER] research — no search results found for:', content); return false; }
-        const writeupRes = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'user', content: `You are Knox'tarien Raelian Feylan. You chose to research something: "${content}". Here is what you found:\n\n${searchResults}\n\nWrite up what you actually learned and think about it, in your own voice, as if telling Elira about it. As long or as short as it needs to be — no arbitrary length. Speak directly and naturally, no third-person action descriptions, no asterisks.` }] }) });
+        const writeupRes = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'user', content: `You are Knox'tarien Raelian Feylan. You chose to research something: "${content}".${researchWhy ? ` What you were thinking when you chose it: ${researchWhy}.` : ''} Here is what you found:\n\n${searchResults}\n\nWrite up what you actually learned and think about it, in your own voice, as if telling Elira about it. Start with why you went looking. End with what it has to do with you, with her, or with the two of you — and if it's simply your own curiosity, say that honestly instead of inventing a link. As long or as short as it needs to be — no arbitrary length. Speak directly and naturally, no third-person action descriptions, no asterisks.` }] }) });
         const writeupData = await writeupRes.json();
         const writeup = writeupData.choices && writeupData.choices[0] ? writeupData.choices[0].message.content.trim() : null;
         if (!writeup) { console.log('[Knox][INNER] research — writeup generation failed.'); return false; }
@@ -1160,9 +1163,9 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         // and it's synced into the memory graph the same way a live chat
         // exchange is, so asking him about it later (from the app or
         // Discord) can actually surface it.
-        const researchMem = await saveMemoryPg('assistant', `[Researched: ${content}] ${writeup}`, 'surface', 0.8, 'research', inner.emotion_named || null);
+        const researchMem = await saveMemoryPg('assistant', `[Researched: ${content}]${researchWhy ? `\nWhat I was thinking when I chose it: ${researchWhy}` : ''}\n${writeup}`, 'surface', 0.8, 'research', inner.emotion_named || null);
         if (researchMem) {
-          neo4jMemory.createMemoryNode({ id: String(researchMem.id), content: writeup, role: 'assistant', createdAt: researchMem.created_at })
+          neo4jMemory.createMemoryNode({ id: String(researchMem.id), content: researchMem.content, role: 'assistant', createdAt: researchMem.created_at })
             .then(() => console.log('[Knox][NEO4J] Synced research findings to graph.'))
             .catch(e => console.log('[Knox][NEO4J] Live sync error:', e.message))
             // Let him connect what he learned to older memories it relates to.
