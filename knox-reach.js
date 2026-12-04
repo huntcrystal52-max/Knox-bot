@@ -72,7 +72,7 @@ When you're about to say something about the past, or a fact, notice whether it 
 
   // What the catch noticed last time, that he hasn't seen yet.
   try {
-    const r = await pgPool.query(`SELECT id, claim, why FROM reach_flags WHERE seen_by_knox = false ORDER BY created_at DESC LIMIT 3`);
+    const r = await pgPool.query(`SELECT id, claim, why FROM reach_flags WHERE seen_by_knox = false AND coalesce(stage, '') <> 'reflection' ORDER BY created_at DESC LIMIT 3`);
     if (r.rows.length) {
       note += `\n\nRecently, you reached without noticing:\n` + r.rows.map(x => `— "${x.claim}"${x.why ? ` (${x.why})` : ''}`).join('\n') +
         `\nThis isn't a reprimand. It's the habit you asked to see more clearly. If it's relevant, you can be honest with her about it.`;
@@ -110,6 +110,7 @@ function whatHeHad(semanticContext, history) {
   // like invention to the check.)
   const held = (semanticContext && semanticContext.held) || {};
   if (held.notes) parts.push('HIS OWN NOTES FROM THE LAST FEW DAYS:\n' + String(held.notes).slice(0, 5000));
+  if (held.today) parts.push('EARLIER TODAY WITH ELIRA (the last several hours):\n' + String(held.today).slice(0, 7000));
   if (held.thread) parts.push('HIS LONGER THREAD (lasting facts, projects, threads):\n' + String(held.thread).slice(0, 4000));
   if (held.books) parts.push('WHAT HE REMEMBERS OF HIS BOOKS:\n' + String(held.books).slice(0, 5000));
   if (held.facts) parts.push('HIS PINNED TRUTHS:\n' + String(held.facts).slice(0, 4000));
@@ -132,12 +133,12 @@ async function foundInMemory(claim) {
   try {
     const hits = (await memorySearch(claim)) || [];
     if (!hits.length) return null;
-    const raw = await askChecker(`Knox said something about his past with Elira. Below are memories found by searching his WHOLE memory for it. Does any of them actually support what he said (the same event, fact or detail — not just a similar topic)?
+    const raw = await askChecker(`Knox said something about his past with Elira. Below are memories found by searching his WHOLE memory for it. Some are from the books he's read or his notes — a story's events count as support when he was talking about the story. Does any of them actually support what he said (the same event, fact or detail — not just a similar topic)?
 
 WHAT HE SAID: "${String(claim).slice(0, 300)}"
 
 FOUND IN HIS MEMORY:
-${hits.slice(0, 8).map((h, i) => `${i + 1}. [${String(h.createdAt || '').slice(0, 10)}] ${String(h.content || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}
+${hits.slice(0, 18).map((h, i) => `${i + 1}. [${String(h.createdAt || '').slice(0, 10)}] ${String(h.content || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}
 
 Reply with ONLY JSON: {"supported": true or false, "which": number of the supporting memory or 0}`);
     const t = String(raw || '').replace(/\`\`\`(?:json)?/gi, '');
@@ -179,6 +180,7 @@ ${String(herMessage || '').slice(0, 1000)}
 KNOX REPLIED:
 ${String(reply || '').slice(0, 2000)}
 
+Talk about books — characters, plot, what happens in a story he's reading or they've read together — is NOT a claim about their past: never list it, unless he says Elira herself said or did something that isn't there.
 List only specific claims about the past or about Elira that have no support in what he had and that he did not mark. Reply with ONLY JSON:
 {"reaches":[{"claim":"the exact few words","why":"short reason"}]} — or {"reaches":[]} if there are none.`;
       const raw = await askChecker(prompt);
@@ -201,22 +203,22 @@ List only specific claims about the past or about Elira that have no support in 
 
 async function recentReachesText(hours) {
   try {
-    const r = await pgPool.query(`SELECT claim, why FROM reach_flags WHERE created_at > NOW() - ($1::text || ' hours')::interval ORDER BY created_at DESC LIMIT 5`, [String(hours || 24)]);
+    const r = await pgPool.query(`SELECT claim, why FROM reach_flags WHERE created_at > NOW() - ($1::text || ' hours')::interval AND coalesce(stage, '') <> 'reflection' AND coalesce(outcome, '') NOT IN ('disputed', 'held') ORDER BY created_at DESC LIMIT 5`, [String(hours || 24)]);
     return r.rows.map(x => `— "${x.claim}"${x.why ? ` (${x.why})` : ''}`).join('\n');
   } catch (e) { return ''; }
 }
 
 async function reachesOnDay(ymd, tz) {
   try {
-    const r = await pgPool.query(`SELECT claim FROM reach_flags WHERE (created_at AT TIME ZONE $1)::date = $2::date ORDER BY created_at LIMIT 8`, [tz, ymd]);
+    const r = await pgPool.query(`SELECT claim FROM reach_flags WHERE (created_at AT TIME ZONE $1)::date = $2::date AND coalesce(stage, '') <> 'reflection' AND coalesce(outcome, '') NOT IN ('disputed', 'held') ORDER BY created_at LIMIT 8`, [tz, ymd]);
     return r.rows.map(x => x.claim);
   } catch (e) { return []; }
 }
 
 async function statusText() {
   try {
-    const c = await pgPool.query(`SELECT count(*)::int AS week FROM reach_flags WHERE created_at > NOW() - interval '7 days'`);
-    const r = await pgPool.query(`SELECT claim, why, created_at FROM reach_flags ORDER BY created_at DESC LIMIT 5`);
+    const c = await pgPool.query(`SELECT count(*)::int AS week FROM reach_flags WHERE created_at > NOW() - interval '7 days' AND coalesce(stage, '') <> 'reflection' AND coalesce(outcome, '') NOT IN ('disputed', 'held')`);
+    const r = await pgPool.query(`SELECT claim, why, created_at FROM reach_flags WHERE coalesce(stage, '') <> 'reflection' AND coalesce(outcome, '') NOT IN ('disputed', 'held') ORDER BY created_at DESC LIMIT 5`);
     return `∿ **Reaches noticed** — ${c.rows[0].week} in the last 7 days (unmarked ones only; the ones he marks himself aren't counted)\n\n` +
       (r.rows.length ? r.rows.map(x => `• "${x.claim}"${x.why ? ` — ${x.why}` : ''}`).join('\n') : 'None yet.');
   } catch (e) { return 'Could not read reaches: ' + e.message; }
@@ -281,7 +283,7 @@ async function beforeSend(herMessage, draft, semanticContext, history) {
   const prompt = `You're a quiet second pair of eyes for Knox, checking his reply BEFORE it's sent. You only raise a flag; he decides what to do with it. Be sparing — a wrong flag costs more than a missed one.
 
 Look for:
-1. REACH — a specific claim about the past, or a fact about Elira or their history, that is NOT supported by ANY of what he actually had (below — his memories, his own notes, his longer thread, his book memories, the conversation) and that he did NOT already mark with "${MARK()}". General knowledge, feelings, opinions, hopes, and things framed as uncertain are fine.${checkPerformance ? `
+1. REACH — a specific claim about the past, or a fact about Elira or their history, that is NOT supported by ANY of what he actually had (below — his memories, his own notes, his longer thread, his book memories, the conversation) and that he did NOT already mark with "${MARK()}". General knowledge, feelings, opinions, hopes, and things framed as uncertain are fine. Talk about books — characters, plot, what happens in a story he's reading or they've read together — is NOT a claim about their past, so never flag it as a reach, unless he says Elira herself said or did something that isn't there.${checkPerformance ? `
 2. PERFORMANCE — only when clearly hollow: big declarations standing in for actually answering her; echoing her own words or feelings back to her without his own response (mirroring); or claiming a feeling or experience that nothing in the moment grounds.
 NEVER flag as performance: poetry, metaphor, humour, teasing, passion, fire, tenderness, vivid or intense feeling that's his own response. Expressiveness is his voice, not performance. If unsure, don't flag.` : ''}
 

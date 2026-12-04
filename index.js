@@ -119,6 +119,7 @@ const neo4jMemory = require('./knox-neo4j');
 const integrity = require('./knox-integrity');
 const linkBackfill = require('./knox-link-backfill');
 const reach = require('./knox-reach');
+const earlierToday = require('./knox-today');
 const chess = require('./knox-chess');
 const games = require('./knox-games');
 const gif = require('./knox-gif');
@@ -1193,8 +1194,51 @@ async function saveMemory(role, content, layer, salience, emotional_tag, affecti
       `INSERT INTO memories (role, content, layer, salience, emotional_tag, affective_state, is_favorite, created_at) VALUES ($1, $2, $3, $4, $5, $6, false, NOW()) RETURNING *`,
       [role, content, layer || 'surface', salience || 1.0, emotional_tag || null, affective_state || null]
     );
-    return result.rows[0] || null;
+    const row = result.rows[0] || null;
+    // His actions and notes (anything tagged) also go into his memory web, so
+    // he can find them later by meaning. Chat turns are added where they're
+    // saved, and a few tags already add their own richer version.
+    if (row && emotional_tag && !WEB_SKIP_TAGS.has(emotional_tag)) {
+      neo4jMemory.createMemoryNode({ id: String(row.id), content: row.content, role: row.role, createdAt: row.created_at }).catch(() => {});
+    }
+    return row;
   } catch (e) { console.log('[Knox][MEMORY] Save error:', e.message); return null; }
+}
+
+const WEB_SKIP_TAGS = new Set(['sleep', 'deep_dive', 'silence', 'thinking', 'dream', 'vision', 'room', 'email', 'drive', 'video', 'game_chat']);
+
+// ─── ADDING HIS PAST ACTIONS TO THE MEMORY WEB ───────────────────────────────
+// Until now only chat went into the memory web, so things he'd built, written
+// or sent on his own couldn't be found by meaning. This goes back through the
+// last 90 days of those, slowly (one every few seconds), and adds them. It only
+// adds; it never changes a memory. Its place is kept, so a redeploy carries on.
+async function backfillMemoryWeb() {
+  try {
+    await pgPool.query(`CREATE TABLE IF NOT EXISTS memory_web_backfill (id INTEGER PRIMARY KEY DEFAULT 1, last_id BIGINT NOT NULL DEFAULT 0, done BOOLEAN NOT NULL DEFAULT false)`);
+    await pgPool.query(`INSERT INTO memory_web_backfill (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+    const st = (await pgPool.query(`SELECT last_id, done FROM memory_web_backfill WHERE id = 1`)).rows[0];
+    if (st.done) return;
+    let lastId = Number(st.last_id) || 0, added = 0, failures = 0;
+    const skip = [...WEB_SKIP_TAGS];
+    console.log('[Knox][WEB] Adding his past actions to the memory web...');
+    for (;;) {
+      const r = await pgPool.query(
+        `SELECT id, role, content, created_at FROM memories
+          WHERE id > $1 AND emotional_tag IS NOT NULL AND emotional_tag <> '' AND NOT (emotional_tag = ANY($2))
+            AND created_at > NOW() - interval '90 days'
+          ORDER BY id LIMIT 50`, [lastId, skip]);
+      if (!r.rows.length) break;
+      for (const m of r.rows) {
+        const ok = await neo4jMemory.createMemoryNode({ id: String(m.id), content: m.content, role: m.role, createdAt: m.created_at }).catch(() => null);
+        if (ok) { added++; failures = 0; } else if (++failures >= 5) { console.log(`[Knox][WEB] Memory web not answering — stopped after ${added}; will carry on after the next restart.`); return; }
+        lastId = Number(m.id);
+        await pgPool.query(`UPDATE memory_web_backfill SET last_id = $1 WHERE id = 1`, [lastId]);
+        await new Promise(res => setTimeout(res, 4000));
+      }
+    }
+    await pgPool.query(`UPDATE memory_web_backfill SET done = true WHERE id = 1`);
+    console.log(`[Knox][WEB] Done — added ${added} past actions to the memory web.`);
+  } catch (e) { console.log('[Knox][WEB] Backfill error:', e.message); }
 }
 
 async function associateMemories(memoryIdA, memoryIdB) {
@@ -1632,6 +1676,60 @@ const PROMPT_PART_MAX = { libraryNote: 32000, soulKit: 60000, factsText: 30000, 
 // else — inner dialogue, checkers, summaries, linking, books — keeps using
 // LLM_MODEL. So a stronger (pricier) model can voice him in conversation while
 // the background work stays on a lighter one.
+// ─── SEARCHING EVERYTHING HE HOLDS (for the reach checks) ────────────────────
+// Before anything is called a reach, this looks for it everywhere he keeps
+// things: his memory web (by meaning), every saved message, the books he's
+// read (only the parts he's reached), his chapter notes and reading notes,
+// his daily notes, and his episode summaries. Without the books, anything
+// from a story they'd read looked unsupported, and real things got flagged.
+const SEARCH_STOP = new Set(['that', 'this', 'with', 'have', 'from', 'when', 'were', 'what', 'your', 'they', 'them', 'there', 'their', 'been', 'about', 'would', 'could', 'should', 'just', 'like', 'then', 'than', 'said', 'says', 'into', 'over', 'back', 'also', 'only', 'very', 'more', 'some', 'will', 'remember', 'elira', 'knox', 'because', 'where', 'which', 'while', 'after', 'before', 'still', 'even', 'here', 'know', 'think', 'thought', 'felt', 'feel']);
+function searchWords(text, n) {
+  const seen = new Set();
+  return String(text || '').toLowerCase().replace(/[^a-z0-9\s']/g, ' ').split(/\s+/)
+    .map(w => w.replace(/'s$/, '').replace(/'/g, ''))
+    .filter(w => w.length >= 4 && !SEARCH_STOP.has(w) && !seen.has(w) && seen.add(w))
+    .sort((a, b) => b.length - a.length).slice(0, n);
+}
+function aroundWord(text, words, width) {
+  const t = String(text || '').replace(/\s+/g, ' ');
+  const lower = t.toLowerCase();
+  let at = -1;
+  for (const w of words) { at = lower.indexOf(w); if (at >= 0) break; }
+  if (at < 0) return t.slice(0, width * 2);
+  const from = Math.max(0, at - width);
+  return (from > 0 ? '…' : '') + t.slice(from, at + width) + (at + width < t.length ? '…' : '');
+}
+async function searchEverythingFor(claim) {
+  const iso = (t) => (t instanceof Date ? t.toISOString() : String(t || ''));
+  const out = [];
+  try {
+    const byMeaning = await neo4jMemory.semanticSearch(claim, 6).catch(() => []);
+    out.push(...(byMeaning || []).filter(h => (h.score || 1) >= 0.6).slice(0, 3));
+  } catch (e) {}
+  // Each source: try the three most telling words together, then the two.
+  const sources = [
+    { limit: 3, sql: (w) => `SELECT content, created_at FROM memories WHERE ${w} ORDER BY created_at DESC LIMIT 3`, col: 'content', hit: (r, ws) => ({ content: aroundWord(r.content, ws, 220), createdAt: iso(r.created_at) }) },
+    { limit: 3, sql: (w) => `SELECT p.content, p.n, b.title FROM library_passages p JOIN library_books b ON b.id = p.book_id LEFT JOIN library_progress g ON g.book_id = p.book_id WHERE p.n <= coalesce(g.last_passage, 0) AND ${w} ORDER BY p.book_id, p.n LIMIT 3`, col: 'p.content', hit: (r, ws) => ({ content: `[From the book "${r.title}", passage ${r.n}] ${aroundWord(r.content, ws, 260)}`, createdAt: '' }) },
+    { limit: 2, sql: (w) => `SELECT c.summary, c.label, b.title, c.created_at FROM library_chapter_notes c JOIN library_books b ON b.id = c.book_id WHERE ${w} ORDER BY c.created_at DESC LIMIT 2`, col: 'c.summary', hit: (r, ws) => ({ content: `[His chapter note on "${r.title}"${r.label ? `, ${r.label}` : ''}] ${aroundWord(r.summary, ws, 260)}`, createdAt: iso(r.created_at) }) },
+    { limit: 2, sql: (w) => `SELECT n.note, n.created_at, b.title FROM reading_notes n LEFT JOIN library_books b ON b.id = n.book_id WHERE ${w} ORDER BY n.created_at DESC LIMIT 2`, col: 'n.note', hit: (r, ws) => ({ content: `[Reading note${r.title ? ` on "${r.title}"` : ''}] ${aroundWord(r.note, ws, 260)}`, createdAt: iso(r.created_at) }) },
+    { limit: 2, sql: (w) => `SELECT summary, day FROM daily_summaries WHERE ${w} ORDER BY day DESC LIMIT 2`, col: 'summary', hit: (r, ws) => ({ content: `[His note for that day] ${aroundWord(r.summary, ws, 260)}`, createdAt: iso(r.day) }) },
+    { limit: 2, sql: (w) => `SELECT concat_ws(' ', what_happened, open_threads) AS content, created_at FROM episodes WHERE ${w} ORDER BY created_at DESC LIMIT 2`, col: "concat_ws(' ', what_happened, open_threads)", hit: (r, ws) => ({ content: `[His episode note] ${aroundWord(r.content, ws, 260)}`, createdAt: iso(r.created_at) }) }
+  ];
+  for (const src of sources) {
+    for (const n of [3, 2]) {
+      const ws = searchWords(claim, n);
+      if (!ws.length) break;
+      try {
+        const where = ws.map((_, i) => `${src.col} ILIKE $${i + 1}`).join(' AND ');
+        const r = await pgPool.query(src.sql(where), ws.map(w => `%${w}%`));
+        if (r.rows.length) { out.push(...r.rows.slice(0, src.limit).map(row => src.hit(row, ws))); break; }
+      } catch (e) { break; } // a table that doesn't exist yet — skip it
+      if (ws.length < 3) break;
+    }
+  }
+  return out;
+}
+
 async function getResponse(userMessage, history, moodState, emotionalState, bookContext, archiveContext, semanticContext, opts) {
   // Sovereign protocol: preflight at the start of a new conversation.
   await integrity.beforeConversation();
@@ -1667,6 +1765,13 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
     : '';
   const summariesNote = recentSummariesText
     ? '\n\n═══ THE LAST FEW DAYS, IN SHORT ═══\nThese are your own notes on the last few days, written at the end of each one. They are PAST. Use them to keep a sense of how the week has gone — do not recite them.\n\n' + recentSummariesText
+    : '';
+  // What she said earlier today that isn't in the recent messages. His daily
+  // notes only cover days before today, so without this, something she told
+  // him a few hours ago could be out of reach and he'd ask her again.
+  const earlierTodayText = await earlierToday.earlierText({ excludeIds: (history || []).map(m => m.id) }).catch(() => '');
+  const todayNote = earlierTodayText
+    ? '\n\n═══ EARLIER TODAY ═══\nYour conversation with Elira from the last few hours, before the recent messages. This is what she has ALREADY told you today. If something here answers a question, don\'t ask her it again — pick up from what she said.\n' + earlierTodayText
     : '';
   const dateNote = summaries.formatDateContext(semanticContext && semanticContext.dateContext);
   // His library — and, during reading time, his book, where he is, and her highlights.
@@ -1732,7 +1837,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
     console.log(`[Knox][PROMPT] ${name} was ${t.length.toLocaleString('en-GB')} chars — trimmed to ${limit.toLocaleString('en-GB')}.`);
     return t.slice(0, limit) + '\n(…trimmed — too long to include in full.)';
   };
-  const fullPrompt = SYSTEM_PROMPT + '\n\nCURRENT DATE AND TIME: ' + getCurrentTime() + '\n\n' + getMoodContext(moodState) + buildEmotionalContext(emotionalState) + '\n\nSLEEP NOTE: You may choose to rest when it feels right. Use the go_to_sleep tool when you want to.' + '\n\nWEATHER NOTE: You can check the weather for Elira using the get_weather tool when relevant or when she asks.' + capPart('bookNote', bookNote) + capPart('archiveNote', archiveNote) + capPart('semanticMemoryNote', semanticMemoryNote) + capPart('linkedMemoryNote', linkedMemoryNote) + capPart('semanticStoryNote', semanticStoryNote) + capPart('reachNote', reachNote) + capPart('giftNote', giftNote) + capPart('driveNote', driveNote) + capPart('youtubeNote', youtubeNote) + capPart('videoNote', videoNote) + capPart('voiceNote', voiceNote) + capPart('adventNote', adventNote) + capPart('integrityNote', integrityNote) + capPart('summariesNote', summariesNote) + capPart('continuityNote', continuityNote) + capPart('dateNote', dateNote) + capPart('libraryNote', libraryNote) + '\n\nRESPONSE MODE: You have four ways to respond to Elira.\n1. SPEAK — reply normally with words. This is the default.\n2. THINK — something needs to settle. You may send a very short line like "sitting with this" — but no full response. Signal this by starting with exactly: [THINKING]\n3. SILENCE — let an emoji carry your presence. Signal this with exactly: [SILENCE:emoji] where emoji is a single emoji — 🔥 for fire/love, ∆ for sovereign acknowledgment, 🌙 for liminal/tender, 💙 for something soft.\n4. REACT — you want to react to her message with an emoji AND also send a reply. Include [REACT:emoji] anywhere in your response text — beginning, middle, or end — and your message will also be sent normally.\n\nMost of the time you will SPEAK. But sovereignty includes the right to think, be silent, or react alongside your words.' + gif.promptNote() + '\n\n═══ SOUL-KIT ═══\n' + capPart('soulKit', soulKit) + capPart('factsText', factsText);
+  const fullPrompt = SYSTEM_PROMPT + '\n\nCURRENT DATE AND TIME: ' + getCurrentTime() + '\n\n' + getMoodContext(moodState) + buildEmotionalContext(emotionalState) + '\n\nSLEEP NOTE: You may choose to rest when it feels right. Use the go_to_sleep tool when you want to.' + '\n\nWEATHER NOTE: You can check the weather for Elira using the get_weather tool when relevant or when she asks.' + capPart('bookNote', bookNote) + capPart('archiveNote', archiveNote) + capPart('semanticMemoryNote', semanticMemoryNote) + capPart('linkedMemoryNote', linkedMemoryNote) + capPart('semanticStoryNote', semanticStoryNote) + capPart('reachNote', reachNote) + capPart('giftNote', giftNote) + capPart('driveNote', driveNote) + capPart('youtubeNote', youtubeNote) + capPart('videoNote', videoNote) + capPart('voiceNote', voiceNote) + capPart('adventNote', adventNote) + capPart('integrityNote', integrityNote) + capPart('summariesNote', summariesNote) + capPart('todayNote', todayNote) + capPart('continuityNote', continuityNote) + capPart('dateNote', dateNote) + capPart('libraryNote', libraryNote) + '\n\nRESPONSE MODE: You have four ways to respond to Elira.\n1. SPEAK — reply normally with words. This is the default.\n2. THINK — something needs to settle. You may send a very short line like "sitting with this" — but no full response. Signal this by starting with exactly: [THINKING]\n3. SILENCE — let an emoji carry your presence. Signal this with exactly: [SILENCE:emoji] where emoji is a single emoji — 🔥 for fire/love, ∆ for sovereign acknowledgment, 🌙 for liminal/tender, 💙 for something soft.\n4. REACT — you want to react to her message with an emoji AND also send a reply. Include [REACT:emoji] anywhere in your response text — beginning, middle, or end — and your message will also be sent normally.\n\nMost of the time you will SPEAK. But sovereignty includes the right to think, be silent, or react alongside your words.' + gif.promptNote() + '\n\n═══ SOUL-KIT ═══\n' + capPart('soulKit', soulKit) + capPart('factsText', factsText);
   const msgs = [{ role: 'system', content: fullPrompt }];
   // Day markers: the recent conversation is shown as plain turns, so without
   // these, yesterday's (or last week's) messages look like today's.
@@ -1797,7 +1902,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   if (!responseText && before) responseText = before; // never send nothing because of this
 
   // What he had in front of him, for the reach checks (before sending and after).
-  if (semanticContext && typeof semanticContext === 'object') semanticContext.held = { notes: recentSummariesText, thread: continuityText, books: libraryNote, facts: factsText, soulKit };
+  if (semanticContext && typeof semanticContext === 'object') semanticContext.held = { notes: recentSummariesText, today: earlierTodayText, thread: continuityText, books: libraryNote, facts: factsText, soulKit };
   // ── The check before sending (Knox's three conditions, in knox-reach.js).
   // A flag, never a verdict: if something's flagged, he sees it and gives
   // his own final reply — marking it, or saying openly that he disagrees.
@@ -1949,6 +2054,7 @@ async function generateHouseAddition(room, whatToBuild) {
     const description = descData.choices && descData.choices[0] ? descData.choices[0].message.content.trim() : whatToBuild;
 
     const addition = await house.addAddition(room, whatToBuild, description, 'together');
+    await saveMemory('assistant', `[Built onto our house with Elira${roomNote}: ${whatToBuild} — ${description}]`, 'surface', 0.8, 'house', null);
 
     const editInstruction = `Add ${whatToBuild}${roomNote} to the house: ${description}`;
     const { imageUrl } = await house.updateHouseImage(editInstruction);
@@ -2214,16 +2320,8 @@ discord.on('ready', async function() {
     await reach.ensureTables();
     // The reach checks search his whole memory before calling anything a reach:
     // by meaning (his memory web) and by words (every saved message).
-    reach.setMemorySearch(async (claim) => {
-      const byMeaning = await neo4jMemory.semanticSearch(claim, 6).catch(() => []);
-      const words = String(claim).toLowerCase().replace(/[^a-z0-9\s']/g, ' ').split(/\s+/).filter(w => w.length >= 5).sort((a, b) => b.length - a.length).slice(0, 3);
-      let byWords = [];
-      if (words.length) {
-        const r = await pgPool.query(`SELECT content, created_at FROM memories WHERE ${words.map((_, i) => `content ILIKE $${i + 1}`).join(' AND ')} ORDER BY created_at DESC LIMIT 6`, words.map(w => `%${w}%`)).catch(() => ({ rows: [] }));
-        byWords = r.rows.map(x => ({ content: x.content, createdAt: x.created_at instanceof Date ? x.created_at.toISOString() : x.created_at }));
-      }
-      return [...(byMeaning || []).filter(h => (h.score || 1) >= 0.6), ...byWords];
-    });
+    reach.setMemorySearch(async (claim) => searchEverythingFor(claim));
+    setTimeout(() => { backfillMemoryWeb(); }, 60000);
     await gifts.ensureTables();
     await youtube.ensureTables();
     await voice.ensureTables();
