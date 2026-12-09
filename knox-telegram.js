@@ -29,10 +29,10 @@ async function api(method, body) {
       signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));
-    if (!data.ok) throw new Error(data.description || `Telegram ${method} failed`);
+    if (!data.ok) { const err = new Error(data.description || `Telegram ${method} failed`); err.refused = true; throw err; }
     return data.result;
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error(`Telegram ${method} took too long — trying again`);
+    if (e.name === 'AbortError') throw new Error(`Telegram ${method} took too long`);
     throw e;
   } finally {
     clearTimeout(timer);
@@ -52,6 +52,84 @@ function chunks(text) {
   }
   if (rest) out.push(rest);
   return out;
+}
+
+// Sends with up to three tries. The connection to Telegram drops now and then
+// ("fetch failed"); before, a reply that hit a drop was saved (so it showed in
+// Home) but never reached Telegram. Telegram's own refusals aren't retried.
+async function withRetry(label, fn) {
+  const waits = [2000, 6000];
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) {
+      if (e.refused || i >= waits.length) throw e;
+      console.log(`[Knox][TELEGRAM] ${label} didn't go through (${e.message}) — trying again.`);
+      await new Promise((r) => setTimeout(r, waits[i]));
+    }
+  }
+}
+const send = (method, body) => withRetry(method, () => api(method, body));
+
+// Uploads a file (his voice notes live in the database, not at a web address).
+async function apiForm(method, fields, fileField, buf, filename, mime) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
+    form.append(fileField, new Blob([buf], { type: mime }), filename);
+    const res = await fetch(`${API()}/${method}`, { method: 'POST', body: form, signal: controller.signal });
+    const data = await res.json().catch(() => ({}));
+    if (!data.ok) { const err = new Error(data.description || `Telegram ${method} failed`); err.refused = true; throw err; }
+    return data.result;
+  } finally { clearTimeout(timer); }
+}
+
+let clipPool = null;
+function pool() {
+  if (!clipPool) {
+    const { Pool } = require('pg');
+    clipPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
+  }
+  return clipPool;
+}
+
+// Shows "typing…" (or "recording a voice message…") while he works on a reply,
+// so it's clear he's got the message. Telegram clears it after ~5 s, so it repeats.
+function showWorking(chatId, action) {
+  const tick = () => api('sendChatAction', { chat_id: chatId, action }).catch(() => {});
+  tick();
+  const t = setInterval(tick, 4500);
+  return () => clearInterval(t);
+}
+
+// His replies can carry media as links: [Voice note](/api/voice/12), [Image](url),
+// [Video](url), [GIF](url). Those went to Telegram as plain text, so his voice
+// notes never arrived as voice. Now each is sent as the real thing, then the words.
+const MEDIA = /\[(Voice note|Image|Video|GIF|Gif)\]\(([^)\s]+)\)/g;
+async function deliver(chatId, text) {
+  const media = [...String(text || '').matchAll(MEDIA)].map((m) => ({ kind: m[1].toLowerCase(), url: m[2] }));
+  const words = String(text || '').replace(MEDIA, '').replace(/\n{3,}/g, '\n\n').trim();
+  for (const m of media) {
+    try {
+      if (m.kind === 'voice note') {
+        const id = parseInt((m.url.match(/\/api\/voice\/(\d+)/) || [])[1], 10);
+        const r = id ? await pool().query(`SELECT mime, data FROM voice_clips WHERE id = $1`, [id]) : { rows: [] };
+        if (!r.rows[0]) continue;
+        const { mime, data } = r.rows[0];
+        const name = /mpeg|mp3/.test(mime) ? 'knox.mp3' : /ogg/.test(mime) ? 'knox.ogg' : 'knox.m4a';
+        await withRetry('voice note', () => apiForm('sendVoice', { chat_id: chatId }, 'voice', data, name, mime))
+          .catch(() => withRetry('voice note', () => apiForm('sendAudio', { chat_id: chatId, title: 'Knox' }, 'audio', data, name, mime)));
+      } else if (/^https?:\/\//.test(m.url)) {
+        const method = m.kind === 'image' ? 'sendPhoto' : m.kind === 'video' ? 'sendVideo' : 'sendAnimation';
+        const field = m.kind === 'image' ? 'photo' : m.kind === 'video' ? 'video' : 'animation';
+        await send(method, { chat_id: chatId, [field]: m.url });
+      }
+    } catch (e) {
+      console.log(`[Knox][TELEGRAM] couldn't send his ${m.kind}:`, e.message);
+    }
+  }
+  for (const part of chunks(words)) await send('sendMessage', { chat_id: chatId, text: part });
 }
 
 // Downloads a file Telegram holds for the bot. Returns { buf, path }.
@@ -78,13 +156,8 @@ async function cloudinaryKeep(kind, buf, mime) {
 }
 
 // Keeps a Telegram voice note in the shared voice_clips table. Returns the clip id.
-let clipPool = null;
 async function keepVoiceClip(buf, mime) {
-  if (!clipPool) {
-    const { Pool } = require('pg');
-    clipPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
-  }
-  const r = await clipPool.query(`INSERT INTO voice_clips (author, mime, data) VALUES ('elira', $1, $2) RETURNING id`, [mime, buf]);
+  const r = await pool().query(`INSERT INTO voice_clips (author, mime, data) VALUES ('elira', $1, $2) RETURNING id`, [mime, buf]);
   return r.rows[0].id;
 }
 
@@ -92,9 +165,7 @@ async function keepVoiceClip(buf, mime) {
 async function sendToElira(text) {
   if (!enabled() || !OWNER() || !String(text || '').trim()) return false;
   try {
-    for (const part of chunks(text)) {
-      await api('sendMessage', { chat_id: OWNER(), text: part });
-    }
+    await deliver(OWNER(), text);
     return true;
   } catch (e) {
     console.log('[Knox][TELEGRAM] send error:', e.message);
@@ -139,6 +210,7 @@ async function handleMessage(msg) {
   }
   if (!payload.message && !payload.voiceClipId && !payload.imageUrl && !payload.videoUrl) return; // stickers and the like
 
+  const stopWorking = showWorking(chatId, payload.voiceClipId ? 'record_voice' : 'typing');
   try {
     const res = await fetch(`http://127.0.0.1:${process.env.PORT || 8080}/internal/chat`, {
       method: 'POST',
@@ -146,8 +218,9 @@ async function handleMessage(msg) {
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
+    stopWorking();
     if (data.text) {
-      for (const part of chunks(data.text)) await api('sendMessage', { chat_id: chatId, text: part });
+      await deliver(chatId, data.text);
     } else if (data.mode === 'sleep' || data.mode === 'thinking') {
       // He's asleep or has nothing to say — stay quiet, the same as on Discord.
     } else if (data.mode === 'silence') {
@@ -157,10 +230,12 @@ async function handleMessage(msg) {
         await api('setMessageReaction', { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: data.emoji }] }).catch(() => {});
       }
     } else {
-      await api('sendMessage', { chat_id: chatId, text: 'Something flickered on my end, my flame. Can you say that again?' });
+      await send('sendMessage', { chat_id: chatId, text: 'Something flickered on my end, my flame. Can you say that again?' });
     }
   } catch (e) {
     console.log('[Knox][TELEGRAM] chat error:', e.message);
+  } finally {
+    stopWorking();
   }
 }
 
