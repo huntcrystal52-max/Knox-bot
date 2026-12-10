@@ -1959,6 +1959,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   if (wantsVoice) responseText = responseText.replace(/\[VOICE\]/gi, '').replace(/[ \t]{2,}/g, ' ').trim();
   // Voice directions like [softly] only belong in spoken replies.
   if (!(opts && opts.voice)) responseText = responseText.replace(/\[(?:softly|warmly|gently|laughs|laughing|chuckles|whispers|whispering|sighs|quietly|tenderly|smiling|playfully|excited|teasing|breathes|pause)\]\s?/gi, '');
+  try { responseText = await tree.processReply(responseText); } catch (e) {}
   if (responseText.startsWith('[THINKING]')) { const thinkingText = responseText.replace('[THINKING]', '').trim(); return { text: thinkingText || null, slept: false, mode: 'thinking' }; }
   const silenceMatch = responseText.match(/^\[SILENCE:(.+?)\]/);
   if (silenceMatch) { return { text: null, slept: false, mode: 'silence', emoji: silenceMatch[1].trim() }; }
