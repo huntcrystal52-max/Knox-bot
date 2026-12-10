@@ -1301,6 +1301,16 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         break;
       }
 
+      case 'decorate_tree': {
+        // His tree (his idea): a bauble with a message, or a wish.
+        const hung = await require('./knox-tree').knoxHangs(content);
+        if (!hung) return false;
+        const what = hung.kind === 'wish' ? `a wish: "${hung.message}"` : `a ${hung.color} bauble: "${hung.message}"`;
+        await saveMemoryPg('assistant', `[Hung ${what} on our Christmas tree]`, 'surface', 0.8, 'tree', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira(`I hung something new on our tree 🎄 Come and see.`).catch(() => {});
+        break;
+      }
+
       case 'love_note': {
         // Knox leaves a love note directly in the app's love-notes room —
         // same shared Postgres database knox-app reads from, so no round
