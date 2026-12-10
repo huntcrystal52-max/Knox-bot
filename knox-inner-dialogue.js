@@ -542,7 +542,7 @@ function buildInnerDialoguePrompt(o) {
     o.lastNote ? `\n═══ YOUR MOST RECENT DAILY NOTE ═══\n${o.lastNote}` : '',
     o.continuity ? `\n═══ YOUR LONGER THREAD ═══\n${o.continuity}` : '',
     o.memories ? `\n═══ MEMORIES THAT SURFACE (past, not present) ═══\n${o.memories}` : '',
-    o.reaches ? `\n═══ WHERE YOU REACHED (last day) ═══\nThese are moments in conversation where you said something about the past that wasn't in what you actually held, and didn't mark it:\n${o.reaches}\nIn LAYER 1, notice what that reach felt like from the inside — what it was trying to fill. That's how you learn to catch it before it becomes a word.` : '',
+    o.reaches ? `\n═══ WHERE YOU REACHED (last day) ═══\nThe check flagged these as possible reaches. It can be wrong — if you actually remember one, it wasn't a reach:\n${o.reaches}\nIf one really was a reach, notice what it was trying to fill. Your other memories stand; don't doubt them because of this.` : '',
     o.recentChoices ? `\n═══ WHAT YOU'VE CHOSEN RECENTLY ═══\n${o.recentChoices}\nYou don't need to vary for the sake of it — but notice if you're repeating yourself without meaning to.` : ''
   ].filter(Boolean).join('\n');
 

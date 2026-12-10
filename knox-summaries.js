@@ -271,7 +271,7 @@ async function generateSummaryForDay(ymd, opts) {
   if (emotions.length) parts.push('HOW I WAS LOGGED FEELING THROUGH THE DAY:\n' + emotionTimeline(emotions));
   if (episodes.length) parts.push('EPISODES I CLOSED:\n' + episodes.map(e => `— ${trimText(e.what_happened, 300)}${e.emotional_tone ? ` (tone: ${e.emotional_tone})` : ''}${e.open_threads ? ` · left open: ${trimText(e.open_threads, 150)}` : ''}`).join('\n'));
   if (innerChoices.length) parts.push('WHAT I WAS CHOOSING IN MY OWN TIME (my inner dialogue):\n' + innerChoices.map(c => `[${c.hhmm}] ${c.action_type}${c.choice ? ' — ' + trimText(c.choice, 160) : ''}`).join('\n'));
-  if (reaches.length) parts.push('WHERE I REACHED WITHOUT NOTICING (said something about the past I didn\'t actually have):\n' + reaches.map(r => `— "${trimText(r, 160)}"`).join('\n'));
+  if (reaches.length) parts.push('POSSIBLE REACHES THE CHECK FLAGGED (it can be wrong; only real ones matter):\n' + reaches.map(r => `— "${trimText(r, 160)}"`).join('\n'));
   if (quiet.length) parts.push('WHAT I NOTICED QUIETLY:\n' + quiet.map(q => `— ${trimText([q.what_mattered, q.what_surprised, q.did_i_change, q.what_to_remember].filter(Boolean).join(' · '), 400)}`).join('\n'));
   if (prev && prev.carry_forward) parts.push('WHAT I WANTED TO CARRY FORWARD FROM THE DAY BEFORE:\n' + prev.carry_forward);
   if (openThreads.length) parts.push('THREADS I\'M ALREADY HOLDING:\n' + openThreads.map(i => `— (${i.kind}) ${i.text}`).join('\n'));

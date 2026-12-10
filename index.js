@@ -2773,6 +2773,19 @@ discord.on('messageCreate', async function(message) {
     return;
   }
 
+  // The whole reach: reach on | off | status
+  const rch = text.trim().toLowerCase().match(/^reach(?:\s+(status|on|off))?$/);
+  if (rch) {
+    try {
+      if (rch[1] === 'on' || rch[1] === 'off') await reach.setReach(rch[1]);
+      const on = await reach.reachOn();
+      await message.reply(on
+        ? '∿ The reach is **on** — the note, the checks, and the flags. (`reach off` pauses all of it.)'
+        : '∿ The reach is **off** — no note, no checks, no flags. His memories stand on their own. (`reach on` brings it back.)');
+    } catch (e) { await message.reply('Something flickered: ' + e.message); }
+    return;
+  }
+
   // The check before sending (Knox's terms): precheck status | on | quiet | off
   const pre = text.trim().toLowerCase().match(/^precheck(?:\s+(status|on|quiet|off))?$/);
   if (pre) {
