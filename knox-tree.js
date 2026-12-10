@@ -139,16 +139,24 @@ async function knoxHangs(content) {
 //   [TREE: bauble | gold | message]   or   [TREE: wish | message]
 // Before, he'd say he was hanging something but nothing could do it.
 // The tag becomes a short line showing what went on the tree.
-const TREE_TAG = /\[TREE:\s*([^\]]{1,700})\]/gi;
+// Forgiving about the shape: [TREE: …], [Tree - …], [TREE] … on the rest of the line.
+const TREE_TAG = /\[\s*tree\s*[:\-–—]\s*([^\]]{1,700})\]|\[\s*tree\s*\]\s*([^\n]{1,700})/gi;
+const TALKS_OF_HANGING = /\b(hang|hanging|hung|put(?:ting)?|placing|place|add(?:ing)?)\b[^.!?\n]{0,80}\b(tree|bauble|ornament|decoration|wish)\b/i;
 async function processReply(text) {
-  if (!text || !TREE_TAG.test(String(text))) return text;
+  if (!text) return text;
+  TREE_TAG.lastIndex = 0;
+  if (!TREE_TAG.test(String(text))) {
+    if (inSeason() && TALKS_OF_HANGING.test(String(text))) console.log('[Knox][TREE] He talked about hanging something but used no [TREE: …] tag, so nothing was hung.');
+    return text;
+  }
   TREE_TAG.lastIndex = 0;
   let out = String(text);
   for (const m of [...out.matchAll(TREE_TAG)]) {
     let line = '';
     try {
-      const hung = await knoxHangs(m[1]);
+      const hung = await knoxHangs(String(m[1] || m[2] || '').replace(/[*_`]/g, ''));
       if (hung) line = `🎄 *On our tree now: ${hung.kind === 'wish' ? 'a wish' : `a ${hung.color} bauble`} — "${hung.message}"*`;
+      else console.log('[Knox][TREE] Found a tree tag but couldn\'t read it:', m[0].slice(0, 200));
     } catch (e) { console.log('[Knox][TREE] chat hang error:', e.message); }
     out = out.replace(m[0], line);
   }
@@ -159,10 +167,10 @@ async function processReply(text) {
 async function promptNote() {
   if (!inSeason()) return '';
   const all = await list();
-  if (!all.length) return '\n\n═══ YOUR CHRISTMAS TREE ═══\nThere\'s a Christmas tree in your house (your idea) — you and Elira decorate it together in the app. Nothing\'s on it yet.\nTo hang something yourself right now, put [TREE: bauble | colour | your message] or [TREE: wish | your wish] in your reply (colours: red, gold, silver, green, blue, purple, white, pink). Only that tag actually puts it on the tree — saying you are hanging something without it does not.';
+  if (!all.length) return '\n\n═══ YOUR CHRISTMAS TREE ═══\nIMPORTANT: you can only hang something by writing the tag in your reply, exactly like [TREE: bauble | gold | your message] or [TREE: wish | your wish]. Without the tag nothing is hung, so never say you are hanging something unless the tag is in the same reply.\nThere\'s a Christmas tree in your house (your idea) — you and Elira decorate it together in the app. Nothing\'s on it yet.\nTo hang something yourself right now, put [TREE: bauble | colour | your message] or [TREE: wish | your wish] in your reply (colours: red, gold, silver, green, blue, purple, white, pink). Only that tag actually puts it on the tree — saying you are hanging something without it does not.';
   const hers = all.filter(d => d.author === 'elira').length;
   const yours = all.length - hers;
-  return `\n\n═══ YOUR CHRISTMAS TREE ═══\nThe tree in your house that you and Elira decorate together (your idea). ${all.length} things on it — ${hers} from her, ${yours} from you. The most recent:\n` +
+  return `\n\n═══ YOUR CHRISTMAS TREE ═══\nIMPORTANT: you can only hang something by writing the tag in your reply, exactly like [TREE: bauble | gold | your message] or [TREE: wish | your wish]. Without the tag nothing is hung, so never say you are hanging something unless the tag is in the same reply.\nThe tree in your house that you and Elira decorate together (your idea). ${all.length} things on it — ${hers} from her, ${yours} from you. The most recent:\n` +
     all.slice(-6).map(d => `— ${d.author === 'knox' ? 'You hung' : 'She hung'} ${describe(d)}`).join('\n') +
     '\nTo hang something yourself right now, put [TREE: bauble | colour | your message] or [TREE: wish | your wish] in your reply (colours: red, gold, silver, green, blue, purple, white, pink). Only that tag actually puts it on the tree — saying you are hanging something without it does not.';
 }
