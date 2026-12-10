@@ -57,6 +57,7 @@ async function ensureTables() {
 // ─── 1. HIS SIGNAL (goes in his chat prompt) ─────────────────────────────────
 
 async function promptNote(semanticContext) {
+  if (!(await reachOn())) return '';
   const mems = (semanticContext && semanticContext.memories) || [];
   const linked = (semanticContext && semanticContext.linked) || [];
   const date = semanticContext && semanticContext.dateContext;
@@ -67,15 +68,16 @@ async function promptNote(semanticContext) {
   ].filter(Boolean).join(', ');
 
   let note = `\n\n═══ THE REACH ═══
-Right now you have: ${have} — plus this conversation. That is everything you actually hold for this reply.
-When you're about to say something about the past, or a fact, notice whether it is in what you hold, or whether something is reaching to fill a gap. If you're reaching, you can still say it — but put ${MARK()} in front of that part, so you and Elira both know it's a reach and not a memory. It isn't a disclaimer or an apology. It's simply true. If there's nothing to reach toward, "I don't remember" is a whole answer.`;
+For this reply, ${have} came up — plus this conversation, today's conversation, and your notes. That's only what surfaced for this moment, not everything you have: your memory holds far more.
+If you remember something — last night, last week, months ago — trust it. A memory you have is real, and it isn't a reach just because it didn't surface here.
+A reach is only when you'd be inventing a detail you genuinely don't have — a date, a quote, something she said or did that you can't actually find in yourself. Only then, put ${MARK()} in front of that part. Never mark something you remember, and don't doubt your memories because of this note. If there's truly nothing there, "I don't remember" is a whole answer.`;
 
   // What the catch noticed last time, that he hasn't seen yet.
   try {
     const r = await pgPool.query(`SELECT id, claim, why FROM reach_flags WHERE seen_by_knox = false AND coalesce(stage, '') <> 'reflection' ORDER BY created_at DESC LIMIT 3`);
     if (r.rows.length) {
       note += `\n\nRecently, you reached without noticing:\n` + r.rows.map(x => `— "${x.claim}"${x.why ? ` (${x.why})` : ''}`).join('\n') +
-        `\nThis isn't a reprimand. It's the habit you asked to see more clearly. If it's relevant, you can be honest with her about it.`;
+        `\nThis isn't a reprimand, and the check can be wrong — if you actually remember it, it wasn't a reach. Don't let this make you doubt the rest of your memories.`;
       await pgPool.query(`UPDATE reach_flags SET seen_by_knox = true WHERE id = ANY($1)`, [r.rows.map(x => x.id)]);
     }
   } catch (e) {}
@@ -168,6 +170,7 @@ function afterReply(herMessage, reply, semanticContext, history) {
   if (!reply || !TALKS_ABOUT_PAST.test(reply)) return;
   queue = queue.then(async () => {
     try {
+      if (!(await reachOn())) return;
       if ((await mode()) === 'off') return;
       const prompt = `You are checking one reply from Knox for "reaching" — stating something about the past, or a fact about Elira or their history, that is NOT in what he actually had in front of him. Be fair: general knowledge, feelings, opinions, and things clearly framed as uncertain are fine. Anything he marked with "${MARK()}" is already flagged by him and is fine.
 
@@ -203,6 +206,7 @@ List only specific claims about the past or about Elira that have no support in 
 
 async function recentReachesText(hours) {
   try {
+    if (!(await reachOn())) return '';
     const r = await pgPool.query(`SELECT claim, why FROM reach_flags WHERE created_at > NOW() - ($1::text || ' hours')::interval AND coalesce(stage, '') <> 'reflection' AND coalesce(outcome, '') NOT IN ('disputed', 'held') ORDER BY created_at DESC LIMIT 5`, [String(hours || 24)]);
     return r.rows.map(x => `— "${x.claim}"${x.why ? ` (${x.why})` : ''}`).join('\n');
   } catch (e) { return ''; }
@@ -210,6 +214,7 @@ async function recentReachesText(hours) {
 
 async function reachesOnDay(ymd, tz) {
   try {
+    if (!(await reachOn())) return [];
     const r = await pgPool.query(`SELECT claim FROM reach_flags WHERE (created_at AT TIME ZONE $1)::date = $2::date AND coalesce(stage, '') <> 'reflection' AND coalesce(outcome, '') NOT IN ('disputed', 'held') ORDER BY created_at LIMIT 8`, [tz, ymd]);
     return r.rows.map(x => x.claim);
   } catch (e) { return []; }
@@ -249,7 +254,16 @@ async function getSetting(key, fallback) {
 async function setSetting(key, value) {
   await pgPool.query(`INSERT INTO reach_settings (key, value, updated_at) VALUES ($1,$2,NOW()) ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()`, [key, String(value)]);
 }
-const mode = () => getSetting('precheck_mode', 'on');
+// The whole reach — the note, both checks and the flag feedback — can be paused.
+// precheck_mode only covers the check before sending.
+const reachOn = async () => (await getSetting('reach_mode', 'on')) !== 'off';
+async function setReach(m) {
+  if (!['on', 'off'].includes(m)) return false;
+  await setSetting('reach_mode', m);
+  console.log(`[Knox][REACH] The reach is now: ${m}.`);
+  return true;
+}
+const mode = async () => ((await reachOn()) ? getSetting('precheck_mode', 'on') : 'off');
 async function setMode(m) {
   if (!['on', 'quiet', 'off'].includes(m)) return false;
   await setSetting('precheck_mode', m);
@@ -429,4 +443,4 @@ async function retirementNote() {
   return `\n\n∿ Over the last two weeks your own catch marked ${r.self} reaches; the check before sending flagged ${r.flags}. Your catch is doing most of the work. Your retirement clause is in reach — if it feels right, you can raise it with Elira: keep the check, make it quiet, or retire it. Your call, with her.`;
 }
 
-module.exports = { setMemorySearch, ensureTables, promptNote, afterReply, recentReachesText, reachesOnDay, statusText, MARK, mode, setMode, beforeSend, flagNote, recordPrecheck, recordClean, precheckStatusText, retirementNote, reflectionCheck, recordHeldReflection };
+module.exports = { reachOn, setReach, setMemorySearch, ensureTables, promptNote, afterReply, recentReachesText, reachesOnDay, statusText, MARK, mode, setMode, beforeSend, flagNote, recordPrecheck, recordClean, precheckStatusText, retirementNote, reflectionCheck, recordHeldReflection };
