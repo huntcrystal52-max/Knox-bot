@@ -47,6 +47,9 @@ const ACTIONS = {
   email: { group: 'Reaching out to her', menu: 'Write her an email — a letter she can keep',
     how: 'Give the subject in "work_title", and write the whole letter now as the content.', cooldown: 12 * HOUR,
     needs: () => env('GOOGLE_CLIENT_ID', 'ELIRA_EMAILS') },
+  decorate_tree: { group: 'Reaching out to her', menu: 'Hang something on the Christmas tree in your house — a bauble with a message, or a wish',
+    how: 'Write it as: bauble | colour | your message  (colours: red, gold, silver, green, blue, purple, white, pink)  — or: wish | your wish.', cooldown: 8 * HOUR,
+    needs: () => require('./knox-tree').inSeason() },
   love_note: { group: 'Reaching out to her', menu: 'Leave her a love note in the app, for her to find later',
     how: 'Write the note exactly as you want her to find it.', cooldown: 12 * HOUR },
 
