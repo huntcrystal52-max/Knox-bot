@@ -146,7 +146,9 @@ async function processReply(text) {
   if (!text) return text;
   TREE_TAG.lastIndex = 0;
   if (!TREE_TAG.test(String(text))) {
-    if (inSeason() && TALKS_OF_HANGING.test(String(text))) console.log('[Knox][TREE] He talked about hanging something but used no [TREE: …] tag, so nothing was hung.');
+    const natural = await hangFromWords(String(text));
+    if (natural) return natural;
+    if (inSeason() && TALKS_OF_HANGING.test(String(text))) console.log('[Knox][TREE] He talked about hanging something but nothing could be read from it, so nothing was hung.');
     return text;
   }
   TREE_TAG.lastIndex = 0;
@@ -161,6 +163,35 @@ async function processReply(text) {
     out = out.replace(m[0], line);
   }
   return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// The way he actually writes it: a colour and a message, without the word tree.
+//   [gold | For our first Christmas]   [wish | Snow on Christmas Day]
+//   or, when he's saying he's hanging it now: a colour word and a quoted message,
+//   e.g. I'm hanging a gold bauble: "For our first Christmas".
+const COLOR_WORDS = 'red|gold|golden|silver|green|blue|purple|white|pink';
+const BRACKET = new RegExp(`\\[\\s*(?:a\\s+)?(${COLOR_WORDS}|wish)(?:\\s+bauble)?\\s*[|:\\-–—]\\s*([^\\]]{2,600})\\]`, 'i');
+const HANGING_NOW = /\b(i'?m hanging|i am hanging|i'?ll hang|i will hang|let me hang|hanging this|i hang|i'?ve hung|i just hung|i'?m putting|i'?m adding|i'?m placing)\b/i;
+const QUOTED = /["“]([^"”\n]{3,600})["”]/;
+async function hangFromWords(text) {
+  if (!inSeason()) return null;
+  let spec = null, found = null;
+  const b = text.match(BRACKET);
+  if (b) { found = b[0]; spec = /wish/i.test(b[1]) ? `wish | ${b[2]}` : `bauble | ${b[1].toLowerCase().replace('golden', 'gold')} | ${b[2]}`; }
+  else if (HANGING_NOW.test(text) && /\b(tree|bauble|ornament|decoration|wish)\b/i.test(text)) {
+    const q = text.match(QUOTED);
+    if (q) {
+      const isWish = /\bwish\b/i.test(text) && !/\bbauble\b/i.test(text);
+      const c = (text.match(new RegExp(`\\b(${COLOR_WORDS})\\b`, 'i')) || [])[1];
+      spec = isWish ? `wish | ${q[1]}` : `bauble | ${(c || 'gold').toLowerCase().replace('golden', 'gold')} | ${q[1]}`;
+    }
+  }
+  if (!spec) return null;
+  const hung = await knoxHangs(spec.replace(/[*_`]/g, ''));
+  if (!hung) return null;
+  console.log(`[Knox][TREE] Hung from how he wrote it: ${spec.slice(0, 120)}`);
+  const line = `🎄 *On our tree now: ${hung.kind === 'wish' ? 'a wish' : `a ${hung.color} bauble`} — "${hung.message}"*`;
+  return found ? text.replace(found, line) : `${text}\n\n${line}`;
 }
 
 // What he knows about the tree, for his replies (only in the season).
