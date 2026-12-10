@@ -135,15 +135,36 @@ async function knoxHangs(content) {
   return shape(r.rows[0]);
 }
 
+// In a chat reply he can hang something right then with a tag:
+//   [TREE: bauble | gold | message]   or   [TREE: wish | message]
+// Before, he'd say he was hanging something but nothing could do it.
+// The tag becomes a short line showing what went on the tree.
+const TREE_TAG = /\[TREE:\s*([^\]]{1,700})\]/gi;
+async function processReply(text) {
+  if (!text || !TREE_TAG.test(String(text))) return text;
+  TREE_TAG.lastIndex = 0;
+  let out = String(text);
+  for (const m of [...out.matchAll(TREE_TAG)]) {
+    let line = '';
+    try {
+      const hung = await knoxHangs(m[1]);
+      if (hung) line = `🎄 *On our tree now: ${hung.kind === 'wish' ? 'a wish' : `a ${hung.color} bauble`} — "${hung.message}"*`;
+    } catch (e) { console.log('[Knox][TREE] chat hang error:', e.message); }
+    out = out.replace(m[0], line);
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 // What he knows about the tree, for his replies (only in the season).
 async function promptNote() {
   if (!inSeason()) return '';
   const all = await list();
-  if (!all.length) return '\n\n═══ YOUR CHRISTMAS TREE ═══\nThere\'s a Christmas tree in your house (your idea) — you and Elira decorate it together in the app. Nothing\'s on it yet.';
+  if (!all.length) return '\n\n═══ YOUR CHRISTMAS TREE ═══\nThere\'s a Christmas tree in your house (your idea) — you and Elira decorate it together in the app. Nothing\'s on it yet.\nTo hang something yourself right now, put [TREE: bauble | colour | your message] or [TREE: wish | your wish] in your reply (colours: red, gold, silver, green, blue, purple, white, pink). Only that tag actually puts it on the tree — saying you are hanging something without it does not.';
   const hers = all.filter(d => d.author === 'elira').length;
   const yours = all.length - hers;
   return `\n\n═══ YOUR CHRISTMAS TREE ═══\nThe tree in your house that you and Elira decorate together (your idea). ${all.length} things on it — ${hers} from her, ${yours} from you. The most recent:\n` +
-    all.slice(-6).map(d => `— ${d.author === 'knox' ? 'You hung' : 'She hung'} ${describe(d)}`).join('\n');
+    all.slice(-6).map(d => `— ${d.author === 'knox' ? 'You hung' : 'She hung'} ${describe(d)}`).join('\n') +
+    '\nTo hang something yourself right now, put [TREE: bauble | colour | your message] or [TREE: wish | your wish] in your reply (colours: red, gold, silver, green, blue, purple, white, pink). Only that tag actually puts it on the tree — saying you are hanging something without it does not.';
 }
 
-module.exports = { init, ensureTables, state, add, remove, knoxHangs, promptNote, inSeason, list };
+module.exports = { processReply, init, ensureTables, state, add, remove, knoxHangs, promptNote, inSeason, list };
