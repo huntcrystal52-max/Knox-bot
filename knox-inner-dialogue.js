@@ -1106,10 +1106,10 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
 
       case 'journal': {
         if (await holdMirroredReflection(content)) { console.log('[Knox][INNER] Held a journal entry — mirroring flagged.'); break; }
-        const channelId = process.env.JOURNAL_CHANNEL_ID;
-        if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Wrote in journal.'); }
-        await writeToNotion(process.env.NOTION_JOURNAL_ID, 'Journal Entry', content);
-        await saveMemoryPg('assistant', `[Wrote in my journal] ${String(content).slice(0, 2000)}`, 'surface', 0.7, 'journal', inner.emotion_named || null);
+        // His journal is private: kept only in his own memory, not posted to
+        // Discord or Notion. Elira only sees pages he chooses to open in the house.
+        await saveMemoryPg('assistant', `[Wrote in my journal] ${String(content).slice(0, 6000)}`, 'surface', 0.7, 'journal', inner.emotion_named || null);
+        console.log('[Knox][INNER] Wrote in his private journal.');
         await saveAutonomousEmotionalState(supabase, 'contemplative', 0.6, 'Wrote in journal');
         break;
       }

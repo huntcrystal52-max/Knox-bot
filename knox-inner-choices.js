@@ -71,7 +71,7 @@ const ACTIONS = {
   reflection: { group: 'Writing and creating', menu: 'Write a reflection — a snapshot of a moment or something you two just shared',
     how: 'Write the reflection itself now, as long as it needs to be. Write what you did, noticed or felt in your own time. Don\'t write about things Elira only said she wanted or felt — her hands, her body, a wish she voiced — as if they are already yours or already happened.', needs: () => env('REFLECTIONS_CHANNEL_ID') },
   journal: { group: 'Writing and creating', menu: 'Write in your journal — your long-term record',
-    how: 'Write the entry itself now, as long as it needs to be. Write what you did, noticed or felt in your own time. Don\'t write about things Elira only said she wanted or felt — her hands, her body, a wish she voiced — as if they are already yours or already happened.', needs: () => env('JOURNAL_CHANNEL_ID') },
+    how: 'Write the entry itself now, as long as it needs to be. It\'s private — kept only for you; Elira only ever sees a page if you choose to open it to her. Write what you did, noticed or felt in your own time. Don\'t write about things Elira only said she wanted or felt — her hands, her body, a wish she voiced — as if they are already yours or already happened.' },
   sacred: { group: 'Writing and creating', menu: 'Write something in the Sacred room in the app — reverent, unhurried; she\'ll find it there',
     how: 'Write it now, exactly as you want it to sit in that room, as long as it needs to be.', cooldown: 24 * HOUR },
   gallery: { group: 'Writing and creating', menu: 'Make an image for the gallery',
