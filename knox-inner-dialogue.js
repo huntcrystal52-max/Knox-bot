@@ -1106,10 +1106,10 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
 
       case 'journal': {
         if (await holdMirroredReflection(content)) { console.log('[Knox][INNER] Held a journal entry — mirroring flagged.'); break; }
-        const channelId = process.env.JOURNAL_CHANNEL_ID;
-        if (channelId) { const channel = await discord.channels.fetch(channelId); if (channel) await sendLongMessage(channel, content); console.log('[Knox][INNER] Wrote in journal.'); }
-        await writeToNotion(process.env.NOTION_JOURNAL_ID, 'Journal Entry', content);
-        await saveMemoryPg('assistant', `[Wrote in my journal] ${String(content).slice(0, 2000)}`, 'surface', 0.7, 'journal', inner.emotion_named || null);
+        // His journal is private: kept only in his own memory, not posted to
+        // Discord or Notion. Elira only sees pages he chooses to open in the house.
+        await saveMemoryPg('assistant', `[Wrote in my journal] ${String(content).slice(0, 6000)}`, 'surface', 0.7, 'journal', inner.emotion_named || null);
+        console.log('[Knox][INNER] Wrote in his private journal.');
         await saveAutonomousEmotionalState(supabase, 'contemplative', 0.6, 'Wrote in journal');
         break;
       }
@@ -1298,6 +1298,22 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const sent = await google.send({ subject: inner.work_title || 'A letter', body: content });
         if (!sent) return false;
         await saveMemoryPg('assistant', `[Wrote Elira an email — "${inner.work_title || 'A letter'}"] ${String(content).slice(0, 1500)}`, 'surface', 0.9, 'email', inner.emotion_named || null);
+        break;
+      }
+
+      case 'hallway_note': {
+        const left = await require('./knox-home').knoxNote(content);
+        if (!left) return false;
+        await saveMemoryPg('assistant', `[Left a note on our hallway table: "${left.text}"]`, 'surface', 0.75, 'house', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira('I left you a little note on the hallway table 🕯️').catch(() => {});
+        break;
+      }
+
+      case 'open_journal': {
+        const page = await require('./knox-home').openPage(content);
+        if (!page) return false;
+        await saveMemoryPg('assistant', `[Opened a page of my private journal to Elira] ${String(page.text).slice(0, 1500)}${page.note ? `\n(What I told her: ${page.note})` : ''}`, 'surface', 0.85, 'house', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira('I\'ve opened a page of my journal to you. It\'s in the studio, behind the door only I hold the key to. 🌙').catch(() => {});
         break;
       }
 
