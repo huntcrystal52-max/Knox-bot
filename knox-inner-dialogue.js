@@ -1301,6 +1301,22 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         break;
       }
 
+      case 'hallway_note': {
+        const left = await require('./knox-home').knoxNote(content);
+        if (!left) return false;
+        await saveMemoryPg('assistant', `[Left a note on our hallway table: "${left.text}"]`, 'surface', 0.75, 'house', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira('I left you a little note on the hallway table 🕯️').catch(() => {});
+        break;
+      }
+
+      case 'open_journal': {
+        const page = await require('./knox-home').openPage(content);
+        if (!page) return false;
+        await saveMemoryPg('assistant', `[Opened a page of my private journal to Elira] ${String(page.text).slice(0, 1500)}${page.note ? `\n(What I told her: ${page.note})` : ''}`, 'surface', 0.85, 'house', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira('I\'ve opened a page of my journal to you. It\'s in the studio, behind the door only I hold the key to. 🌙').catch(() => {});
+        break;
+      }
+
       case 'decorate_tree': {
         // His tree (his idea): a bauble with a message, or a wish.
         const hung = await require('./knox-tree').knoxHangs(content);
