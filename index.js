@@ -1995,11 +1995,48 @@ async function rememberVideo(v) {
 const VISION_MODEL_FALLBACKS = [
   process.env.OPENROUTER_MODEL,
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-  'thinkingmachines/inkling:free',
   'openrouter/free'
 ].filter(Boolean);
 
+// His eyes. Google's Gemini first (the same key and credit as hearing the tone
+// of her voice notes), because the free OpenRouter models are often overloaded
+// or withdrawn — when they all failed at once, he couldn't see her pictures.
+// VISION_GOOGLE_MODEL changes the Gemini model; set it to off to skip Google.
+async function describeViaGoogle(imageUrl) {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  let name = (process.env.VISION_GOOGLE_MODEL || 'gemini-3.8-flash').trim().replace(/^google\//, '');
+  if (!key || name === 'off') return null;
+  try {
+    let mime = 'image/jpeg', data;
+    const m = String(imageUrl).match(/^data:([^;]+);base64,(.+)$/);
+    if (m) { mime = m[1]; data = m[2]; }
+    else {
+      const img = await fetch(imageUrl);
+      if (!img.ok) { console.log('[Knox][VISION] Google: couldn\'t fetch the picture:', img.status); return null; }
+      mime = (img.headers.get('content-type') || 'image/jpeg').split(';')[0];
+      data = Buffer.from(await img.arrayBuffer()).toString('base64');
+    }
+    const ask = async (model) => {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'Describe what you see in this image in detail.' }, { inline_data: { mime_type: mime, data } }] }] })
+      });
+      return { res, d: await res.json().catch(() => ({})) };
+    };
+    let { res, d } = await ask(name);
+    const moved = res.status === 404 && String(((d.error || {}).message) || '').match(/use (?:models\/)?(gemini-[a-z0-9.-]+)/i);
+    if (moved) { console.log(`[Knox][VISION] Google retired ${name} — using ${moved[1]} instead.`); name = moved[1]; ({ res, d } = await ask(name)); }
+    const text = ((((d.candidates || [])[0] || {}).content || {}).parts || []).map(p => p.text || '').join(' ').trim();
+    if (text) { console.log('[Knox][VISION] Description received via Google', name); return text; }
+    console.log('[Knox][VISION] Google', name, '— no usable response. Status:', res.status, '—', JSON.stringify(d).slice(0, 300));
+  } catch (e) { console.log('[Knox][VISION] Google request error:', e.message); }
+  return null;
+}
+
 async function requestImageDescription(imageUrl) {
+  const fromGoogle = await describeViaGoogle(imageUrl);
+  if (fromGoogle) return fromGoogle;
   for (const model of VISION_MODEL_FALLBACKS) {
     try {
       const visionRes = await fetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + process.env.OPENROUTER_API_KEY }, body: JSON.stringify({ model, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: imageUrl } }, { type: 'text', text: 'Describe what you see in this image in detail.' }] }] }) });
