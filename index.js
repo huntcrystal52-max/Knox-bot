@@ -691,7 +691,7 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
       try {
         const b = JSON.parse(body || '{}');
         switch (b.action) {
-          case 'state': return reply(200, await home.state());
+          case 'state': home.seeRooms(b.origin).catch(() => {}); return reply(200, await home.state());
           case 'add_note': updateConversationState(); return reply(200, await home.addNote(b));
           case 'remove_note': return reply(200, await home.removeNote(b));
           case 'writings': return reply(200, { items: await home.writings(b.kind) });
@@ -2477,7 +2477,7 @@ discord.on('ready', async function() {
     advent.startTimer();
     await tree.ensureTables();
     await home.ensureTables();
-    home.init({ remember: async (what) => { await saveMemory('user', what.slice(0, 1500), 'surface', 0.9, 'house', null); } });
+    home.init({ describeImage: requestImageDescription, remember: async (what) => { await saveMemory('user', what.slice(0, 1500), 'surface', 0.9, 'house', null); } });
     tree.init({
       describeImage: requestImageDescription,
       respond: async (framed, recallText) => {

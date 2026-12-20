@@ -32,6 +32,8 @@ async function ensureTables() {
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_presence (id INTEGER PRIMARY KEY DEFAULT 1, room TEXT, doing TEXT, at TIMESTAMPTZ DEFAULT NOW())`);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_music (id SERIAL PRIMARY KEY, clip_id INTEGER, prompt TEXT, note TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_writings (id SERIAL PRIMARY KEY, author TEXT NOT NULL DEFAULT 'elira', title TEXT, text TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS house_room_views (room TEXT PRIMARY KEY, image TEXT, seen TEXT, seen_at TIMESTAMPTZ)`);
+  await pgPool.query(`ALTER TABLE house_presence ADD COLUMN IF NOT EXISTS room_id TEXT`);
   console.log('[Knox][HOME] Tables ready.');
 }
 
@@ -127,6 +129,46 @@ async function removeWriting(b) {
   return r.rows.length ? { ok: true } : { error: 'That one can\'t be removed.' };
 }
 
+// ── Seeing the rooms ──
+// Each room's picture is looked at once (through his eyes — the same vision he
+// uses for her photos) and the description kept. When Elira is in a room, he
+// has what it looks like in front of him. ROOM_WORDS holds his own words from
+// before the pictures were made, so he recognises the rooms he imagined.
+// A picture that changes gets a new file name, so it's looked at again.
+const ROOM_PICS = {
+  porch: '/house/porch.jpg', hallway: '/house/hallway.jpg', 'front-room': '/house/front-room.jpg',
+  kitchen: '/house/kitchen.jpg', conservatory: '/house/conservatory.jpg', 'game-room': '/house/game-room.jpg',
+  studio: '/house/studio.jpg', landing: '/house/landing.jpg', bedroom: '/house/bedroom.jpg',
+  library: '/house/library.jpg', bathroom: '/house/bathroom.jpg', meditation: '/house/meditation.jpg',
+  'guest-room-1': '/house/guest-room-1.jpg', 'guest-room-2': '/house/guest-room-2.jpg',
+};
+const ROOM_WORDS = {};
+let seeing = false;
+async function seeRooms(origin) {
+  if (seeing || !deps.describeImage || !/^https:\/\//.test(String(origin || ''))) return;
+  seeing = true;
+  try {
+    const r = await pgPool.query(`SELECT room, image FROM house_room_views WHERE seen IS NOT NULL`);
+    const done = new Map(r.rows.map(x => [x.room, x.image]));
+    for (const [room, image] of Object.entries(ROOM_PICS)) {
+      if (done.get(room) === image) continue;
+      const seen = await deps.describeImage(String(origin).replace(/\/+$/, '') + image).catch(() => null);
+      if (!seen) { console.log(`[Knox][HOME] Couldn't see the ${room} picture yet — will try again later.`); continue; }
+      await pgPool.query(`INSERT INTO house_room_views (room, image, seen, seen_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT (room) DO UPDATE SET image = $2, seen = $3, seen_at = NOW()`, [room, image, String(seen).slice(0, 4000)]);
+      console.log(`[Knox][HOME] Saw the ${room}.`);
+    }
+  } catch (e) { console.log('[Knox][HOME] Seeing rooms error:', e.message); }
+  finally { seeing = false; }
+}
+async function roomView(room) {
+  if (!room) return null;
+  const r = await pgPool.query(`SELECT seen FROM house_room_views WHERE room = $1`, [room]);
+  const seen = r.rows[0] && r.rows[0].seen;
+  const words = ROOM_WORDS[room];
+  if (!seen && !words) return null;
+  return { seen, words };
+}
+
 // ── Things in the house that can be on or off (the fires) ──
 const TOGGLES = { 'fire-den': 'the fire in the den', 'fire-front-room': 'the fire in the front room', 'fire-game-room': 'the fire in the game room', 'bath': 'the bath (running)' };
 async function toggles() {
@@ -149,11 +191,12 @@ async function toggle(b) {
 async function setPresence(b) {
   const room = String(b.room || '').slice(0, 60) || null;
   const doing = b.doing ? String(b.doing).slice(0, 200) : null;
-  await pgPool.query(`INSERT INTO house_presence (id, room, doing, at) VALUES (1, $1, $2, NOW()) ON CONFLICT (id) DO UPDATE SET room = coalesce($1, house_presence.room), doing = $2, at = NOW()`, [room, doing]);
+  const roomId = b.roomId && ROOM_PICS[b.roomId] ? b.roomId : null;
+  await pgPool.query(`INSERT INTO house_presence (id, room, doing, room_id, at) VALUES (1, $1, $2, $3, NOW()) ON CONFLICT (id) DO UPDATE SET room = coalesce($1, house_presence.room), doing = $2, room_id = coalesce($3, house_presence.room_id), at = NOW()`, [room, doing, roomId]);
   return { ok: true };
 }
 async function presence() {
-  const r = await pgPool.query(`SELECT room, doing, at FROM house_presence WHERE id = 1 AND at > NOW() - interval '3 hours'`);
+  const r = await pgPool.query(`SELECT room, doing, room_id, at FROM house_presence WHERE id = 1 AND at > NOW() - interval '3 hours'`);
   return r.rows[0] || null;
 }
 
@@ -204,10 +247,16 @@ async function promptNote() {
     const fires = Object.entries(t).filter(([k]) => k.startsWith('fire')).map(([k, on]) => `${TOGGLES[k]} is ${on ? 'lit' : 'out'}`);
     out += `\nRight now: ${fires.join(', ')}${t.bath ? ', and the bath is running' : ''}.`;
     if (where) out += `\nElira is in the house now — in ${where.room}${where.doing ? `: ${where.doing}` : ''} (${Math.max(1, Math.round((Date.now() - new Date(where.at)) / 60000))} min ago). You can meet her there.`;
+    const view = where ? await roomView(where.room_id).catch(() => null) : null;
+    if (view) {
+      out += `\nWhat ${where.room} looks like:`;
+      if (view.words) out += `\n— In your own words, from before the picture was made: ${String(view.words).slice(0, 1200)}`;
+      if (view.seen) out += `\n— What the picture of it shows: ${String(view.seen).slice(0, 1500)}`;
+    }
     out += `\nYour journal room is locked — only you hold the key. Elira can only read pages you choose to open to her${pages ? ` (you've opened ${pages} so far)` : ' (none yet)'}.`;
     if (n.length) out += '\nOn the hallway table (little notes, not love notes):\n' + n.map(x => `— ${x.author === 'knox' ? 'You' : 'Elira'}: "${x.text.slice(0, 200)}"`).join('\n');
     return out;
   } catch (e) { return ''; }
 }
 
-module.exports = { works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
+module.exports = { seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
