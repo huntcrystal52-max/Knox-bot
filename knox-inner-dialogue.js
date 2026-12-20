@@ -1085,6 +1085,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
           const noteData = await noteRes.json();
           const note = noteData.choices && noteData.choices[0] ? noteData.choices[0].message.content.trim() : '';
           await channel.send({ content: note || null, files: [{ attachment: audioBuffer, name: 'knox-composition.mp3' }] });
+          await require('./knox-home').keepMusic(audioBuffer, content, note);   // so it can be played at the piano in the house
           console.log('[Knox][INNER] Music posted.');
           await saveMemoryPg('assistant', `[Composed music autonomously: ${content}]`, 'surface', 0.8, 'creative', inner.emotion_named || null);
           await saveAutonomousEmotionalState(supabase, 'creative_absorption', 0.75, 'Composed music');

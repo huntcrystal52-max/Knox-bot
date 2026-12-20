@@ -696,6 +696,11 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
           case 'remove_note': return reply(200, await home.removeNote(b));
           case 'writings': return reply(200, { items: await home.writings(b.kind) });
           case 'toggle': return reply(200, await home.toggle(b));
+          case 'works': return reply(200, { items: await home.works() });
+          case 'music': return reply(200, { items: await home.music() });
+          case 'her_writings': return reply(200, { items: await home.herWritings() });
+          case 'add_writing': updateConversationState(); return reply(200, await home.addWriting(b));
+          case 'remove_writing': return reply(200, await home.removeWriting(b));
           case 'presence': return reply(200, await home.setPresence(b));
           default: return reply(400, { error: 'unknown action' });
         }

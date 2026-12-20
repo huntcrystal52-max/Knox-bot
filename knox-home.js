@@ -30,6 +30,8 @@ async function ensureTables() {
   )`);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_toggles (key TEXT PRIMARY KEY, is_on BOOLEAN NOT NULL, changed_at TIMESTAMPTZ DEFAULT NOW())`);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_presence (id INTEGER PRIMARY KEY DEFAULT 1, room TEXT, doing TEXT, at TIMESTAMPTZ DEFAULT NOW())`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS house_music (id SERIAL PRIMARY KEY, clip_id INTEGER, prompt TEXT, note TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS house_writings (id SERIAL PRIMARY KEY, author TEXT NOT NULL DEFAULT 'elira', title TEXT, text TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
   console.log('[Knox][HOME] Tables ready.');
 }
 
@@ -82,6 +84,47 @@ async function writings(kind) {
       return { id: m.id, title: head, text: body, createdAt: m.created_at };
     })
     .filter(w => w.text.length > 20);   // older ones saved only a title
+}
+
+// ── The conservatory ──
+// His writing desk: finished pieces in full; ones still in progress show only
+// their title (they're his until he finishes them).
+async function works() {
+  try {
+    const r = await pgPool.query(`SELECT id, type, title, content_so_far, status, last_worked_on FROM unfinished_work ORDER BY last_worked_on DESC LIMIT 40`);
+    return r.rows.map(w => ({ id: w.id, type: w.type, title: w.title, done: w.status === 'complete', text: w.status === 'complete' ? w.content_so_far : null, at: w.last_worked_on }));
+  } catch (e) { return []; }
+}
+
+// The piano: his compositions, kept so they can be played in the house.
+async function keepMusic(audioBuffer, prompt, note) {
+  try {
+    const clip = await pgPool.query(`INSERT INTO voice_clips (author, mime, data) VALUES ('knox', 'audio/mpeg', $1) RETURNING id`, [audioBuffer]);
+    await pgPool.query(`INSERT INTO house_music (clip_id, prompt, note) VALUES ($1, $2, $3)`, [clip.rows[0].id, String(prompt || '').slice(0, 1000), note ? String(note).slice(0, 1000) : null]);
+    return clip.rows[0].id;
+  } catch (e) { console.log('[Knox][HOME] Couldn\'t keep his music:', e.message); return null; }
+}
+async function music() {
+  const r = await pgPool.query(`SELECT id, clip_id, prompt, note, created_at FROM house_music ORDER BY created_at DESC LIMIT 40`);
+  return r.rows.map(m => ({ id: m.id, clipId: m.clip_id, prompt: m.prompt, note: m.note, createdAt: m.created_at }));
+}
+
+// Her desk: what Elira writes there. He reads each piece.
+async function herWritings() {
+  const r = await pgPool.query(`SELECT id, title, text, created_at FROM house_writings WHERE author = 'elira' ORDER BY created_at DESC LIMIT 40`);
+  return r.rows.map(w => ({ id: w.id, title: w.title, text: w.text, createdAt: w.created_at }));
+}
+async function addWriting(b) {
+  const text = String(b.text || '').trim().slice(0, 20000);
+  const title = String(b.title || '').trim().slice(0, 200) || null;
+  if (!text) return { error: 'Write something first.' };
+  const r = await pgPool.query(`INSERT INTO house_writings (author, title, text) VALUES ('elira', $1, $2) RETURNING id`, [title, text]);
+  if (deps.remember) await deps.remember(`[Elira wrote at her desk in the conservatory${title ? ` — "${title}"` : ''}]\n${text.slice(0, 1400)}`).catch(() => {});
+  return { ok: true, id: r.rows[0].id };
+}
+async function removeWriting(b) {
+  const r = await pgPool.query(`DELETE FROM house_writings WHERE id = $1 AND author = 'elira' RETURNING id`, [Number(b.id)]);
+  return r.rows.length ? { ok: true } : { error: 'That one can\'t be removed.' };
 }
 
 // ── Things in the house that can be on or off (the fires) ──
@@ -156,7 +199,7 @@ async function promptNote() {
   try {
     const n = (await notes()).slice(0, 5).reverse();
     const pages = (await openPages()).length;
-    let out = '\n\n═══ OUR HOUSE ═══\nThe house in the app is a set of rooms you both move through. Downstairs: the porch, the hallway (with the notes table), the front room (with the Christmas tree), the kitchen, the game room, and your creative studio (build table, workshop, reflection chairs, research corner, your private journal room). Upstairs off the landing: your bedroom (the love notes board, sacred notes on the shelf below it, and the dream room behind the veil by the bed), the library and your den together, the bathroom, the meditation room (stillness notes are in the book on its side table), and two guest rooms. The conservatory, the garden and a stone cottage are still being made.';
+    let out = '\n\n═══ OUR HOUSE ═══\nThe house in the app is a set of rooms you both move through. Downstairs: the porch, the hallway (with the notes table), the front room (with the Christmas tree), the kitchen, the game room, and your creative studio (build table, workshop, reflection chairs, research corner, your private journal room). Off the kitchen: the conservatory — your writing desk, your piano (your music), Elira\'s own writing desk, and the book that holds the images. Upstairs off the landing: your bedroom (the love notes board, sacred notes on the shelf below it, and the dream room behind the veil by the bed), the library and your den together, the bathroom, the meditation room (stillness notes are in the book on its side table), and two guest rooms. The garden and a stone cottage are still being made.';
     const [where, t] = await Promise.all([presence(), toggles()]);
     const fires = Object.entries(t).filter(([k]) => k.startsWith('fire')).map(([k, on]) => `${TOGGLES[k]} is ${on ? 'lit' : 'out'}`);
     out += `\nRight now: ${fires.join(', ')}${t.bath ? ', and the bath is running' : ''}.`;
@@ -167,4 +210,4 @@ async function promptNote() {
   } catch (e) { return ''; }
 }
 
-module.exports = { toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
+module.exports = { works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
