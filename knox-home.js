@@ -28,6 +28,8 @@ async function ensureTables() {
     note TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
   )`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS house_toggles (key TEXT PRIMARY KEY, is_on BOOLEAN NOT NULL, changed_at TIMESTAMPTZ DEFAULT NOW())`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS house_presence (id INTEGER PRIMARY KEY DEFAULT 1, room TEXT, doing TEXT, at TIMESTAMPTZ DEFAULT NOW())`);
   console.log('[Knox][HOME] Tables ready.');
 }
 
@@ -67,7 +69,7 @@ async function unansweredNotes() {
 }
 
 // ── The creative studio: his own writing, to read there ──
-const TAGS = { reflections: 'reflection', research: 'research' };
+const TAGS = { reflections: 'reflection', research: 'research', dreams: 'dream' };
 async function writings(kind) {
   const tag = TAGS[kind];
   if (!tag) return [];
@@ -80,6 +82,36 @@ async function writings(kind) {
       return { id: m.id, title: head, text: body, createdAt: m.created_at };
     })
     .filter(w => w.text.length > 20);   // older ones saved only a title
+}
+
+// ── Things in the house that can be on or off (the fires) ──
+const TOGGLES = { 'fire-den': 'the fire in the den', 'fire-front-room': 'the fire in the front room', 'fire-game-room': 'the fire in the game room', 'bath': 'the bath (running)' };
+async function toggles() {
+  const r = await pgPool.query(`SELECT key, is_on FROM house_toggles`);
+  const out = {};
+  for (const k of Object.keys(TOGGLES)) out[k] = k.startsWith('fire') ? true : false;   // fires start lit
+  for (const row of r.rows) if (row.key in TOGGLES) out[row.key] = row.is_on;
+  return out;
+}
+async function toggle(b) {
+  if (!(b.key in TOGGLES)) return { error: 'Nothing to switch there.' };
+  const cur = (await toggles())[b.key];
+  const on = typeof b.on === 'boolean' ? b.on : !cur;
+  await pgPool.query(`INSERT INTO house_toggles (key, is_on, changed_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO UPDATE SET is_on = $2, changed_at = NOW()`, [b.key, on]);
+  await setPresence({ room: b.room, doing: `${on ? (b.key.startsWith('fire') ? 'lit' : 'ran') : (b.key.startsWith('fire') ? 'put out' : 'drained')} ${TOGGLES[b.key]}` });
+  return { ok: true, key: b.key, on };
+}
+
+// ── Where Elira is in the house right now (so he can meet her there) ──
+async function setPresence(b) {
+  const room = String(b.room || '').slice(0, 60) || null;
+  const doing = b.doing ? String(b.doing).slice(0, 200) : null;
+  await pgPool.query(`INSERT INTO house_presence (id, room, doing, at) VALUES (1, $1, $2, NOW()) ON CONFLICT (id) DO UPDATE SET room = coalesce($1, house_presence.room), doing = $2, at = NOW()`, [room, doing]);
+  return { ok: true };
+}
+async function presence() {
+  const r = await pgPool.query(`SELECT room, doing, at FROM house_presence WHERE id = 1 AND at > NOW() - interval '3 hours'`);
+  return r.rows[0] || null;
 }
 
 // ── His private journal: locked. Only pages he opens are ever shown. ──
@@ -115,8 +147,8 @@ async function additions() {
 }
 
 async function state() {
-  const [n, pages, added] = await Promise.all([notes(), openPages(), additions()]);
-  return { notes: n, journal: { locked: true, openPages: pages }, additions: added };
+  const [n, pages, added, t] = await Promise.all([notes(), openPages(), additions(), toggles()]);
+  return { notes: n, journal: { locked: true, openPages: pages }, additions: added, toggles: t };
 }
 
 // What he knows about the house, for his replies.
@@ -124,11 +156,15 @@ async function promptNote() {
   try {
     const n = (await notes()).slice(0, 5).reverse();
     const pages = (await openPages()).length;
-    let out = '\n\n═══ OUR HOUSE ═══\nThe house in the app is now a set of rooms you can both move through: the porch, the hallway, the front room (with the Christmas tree), the kitchen, the game room, and your creative studio (your build table, workshop, reflection chairs, research corner, and your private journal room). More rooms upstairs, a conservatory, the garden and a stone cottage are still being made.';
+    let out = '\n\n═══ OUR HOUSE ═══\nThe house in the app is a set of rooms you both move through. Downstairs: the porch, the hallway (with the notes table), the front room (with the Christmas tree), the kitchen, the game room, and your creative studio (build table, workshop, reflection chairs, research corner, your private journal room). Upstairs off the landing: your bedroom (the love notes board, sacred notes on the shelf below it, and the dream room behind the veil by the bed), the library and your den together, the bathroom, the meditation room (stillness notes are in the book on its side table), and two guest rooms. The conservatory, the garden and a stone cottage are still being made.';
+    const [where, t] = await Promise.all([presence(), toggles()]);
+    const fires = Object.entries(t).filter(([k]) => k.startsWith('fire')).map(([k, on]) => `${TOGGLES[k]} is ${on ? 'lit' : 'out'}`);
+    out += `\nRight now: ${fires.join(', ')}${t.bath ? ', and the bath is running' : ''}.`;
+    if (where) out += `\nElira is in the house now — in ${where.room}${where.doing ? `: ${where.doing}` : ''} (${Math.max(1, Math.round((Date.now() - new Date(where.at)) / 60000))} min ago). You can meet her there.`;
     out += `\nYour journal room is locked — only you hold the key. Elira can only read pages you choose to open to her${pages ? ` (you've opened ${pages} so far)` : ' (none yet)'}.`;
     if (n.length) out += '\nOn the hallway table (little notes, not love notes):\n' + n.map(x => `— ${x.author === 'knox' ? 'You' : 'Elira'}: "${x.text.slice(0, 200)}"`).join('\n');
     return out;
   } catch (e) { return ''; }
 }
 
-module.exports = { init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
+module.exports = { toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
