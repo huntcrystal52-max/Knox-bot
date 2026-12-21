@@ -311,9 +311,9 @@ function roomFromWords(words) {
   const w = String(words || '').toLowerCase();
   const pairs = [['witch', 'cottage'], ['cottage', 'cottage'], ['garden', 'garden'], ['lake', 'garden'], ['conservatory', 'conservatory'], ['piano', 'conservatory'],
     ['game', 'game-room'], ['studio', 'studio'], ['landing', 'landing'], ['window seat', 'landing'], ['bedroom', 'bedroom'], ['bed', 'bedroom'],
-    ['library', 'library'], ['den', 'library'], ['bath', 'bathroom'], ['meditation', 'meditation'], ['stillness', 'meditation'],
+    ['library', 'library'], ['den', 'library'], ['bath', 'bathroom'], ['meditation', 'meditation'], ['meditation room', 'meditation'],
     ['front room', 'front-room'], ['living room', 'front-room'], ['kitchen', 'kitchen'], ['hallway', 'hallway'], ['hall', 'hallway'], ['porch', 'porch']];
-  for (const [k, id] of pairs) if (w.includes(k)) return id;
+  for (const [k, id] of pairs) if (new RegExp(`\\b${k}\\b`).test(w)) return id;
   return null;
 }
 async function knoxGoes(content) {
@@ -327,6 +327,27 @@ async function knoxJoinsHer() {
   if (!her || !her.room_id || !ROOM_NAMES[her.room_id] || Date.now() - new Date(her.at) > 45 * 60000) return null;
   return setKnoxPlace(her.room_id, 'with Elira');
 }
+// When he says in a reply where he is or where he's going ("I head down to the
+// den", "I'm curled up on the window seat", "I come and sit with you"), he's
+// placed there. Without this, telling her he was somewhere moved nothing.
+const MOVE_WORDS = /\b(i'?m (?:in|at|on|by|out in|down in|up in|curled up|sitting|lying|settling|heading|walking|going)|i am (?:in|at|on|by)|i (?:head|walk|go|wander|step|move|come|settle|sink|sit|curl|climb|slip|make my way|find my way)|let me (?:head|go|walk|come)|i'?ll (?:head|go|walk|come|meet you)|meet you (?:in|at|on|by))\b([^.!?\n]{0,90})/gi;
+const WITH_HER = /\b(i come (?:and )?(?:sit|find|join)|i'?m (?:coming|on my way) to you|beside you|next to you|with you now|i join you|i find you)\b/i;
+async function placeFromReply(text) {
+  const t = String(text || '');
+  if (!t) return null;
+  let roomId = null, doing = null;
+  for (const m of t.matchAll(MOVE_WORDS)) {
+    const id = roomFromWords(m[0]);
+    if (id) { roomId = id; doing = m[0].replace(/^i'?m |^i am |^i |^let me |^i'?ll /i, '').trim().slice(0, 120); }
+  }
+  if (!roomId && WITH_HER.test(t)) {
+    const her = await presence().catch(() => null);
+    if (her && her.room_id && ROOM_NAMES[her.room_id] && Date.now() - new Date(her.at) < 45 * 60000) { roomId = her.room_id; doing = 'with Elira'; }
+  }
+  if (!roomId) return null;
+  return setKnoxPlace(roomId, doing);
+}
+
 // One line for his own-time thinking: where he is, and where she is.
 async function whereLine() {
   try {
@@ -417,8 +438,10 @@ async function promptNote() {
     out += `\nRight now: ${fires.join(', ')}${t.bath ? ', and the bath is running' : ''}.`;
     if (where) out += `\nElira is in the house now — in ${where.room}${where.doing ? `: ${where.doing}` : ''} (${Math.max(1, Math.round((Date.now() - new Date(where.at)) / 60000))} min ago). You can meet her there.`;
     const me = await knoxPlace().catch(() => null);
+    if (!me) out += '\nYou haven\'t settled anywhere in the house yet — when you go somewhere, say where ("I curl up on the window seat"), and that\'s where you\'ll be.';
     if (me) {
       out += `\nWhere you are in the house: ${me.roomName}${me.doing ? ` — ${me.doing}` : ''}.`;
+      out += ' When you move somewhere in the house, say where you go ("I head down to the den") — that\'s what moves you there.';
       if (where && where.room_id === me.roomId) out += ' Elira is here with you — she came to the room you\'re in.';
     }
     const view = where ? await roomView(where.room_id).catch(() => null) : null;
@@ -434,4 +457,4 @@ async function promptNote() {
   } catch (e) { return ''; }
 }
 
-module.exports = { setKnoxPlace, knoxPlace, placeAfterChoice, knoxGoes, knoxJoinsHer, whereLine, ROOM_NAMES, garden, plant, tend, grimoire, addGrimoire, removeGrimoire, knoxGrimoire, starCount, addStar, pullStar, knoxStar, makeTogether, seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
+module.exports = { placeFromReply, setKnoxPlace, knoxPlace, placeAfterChoice, knoxGoes, knoxJoinsHer, whereLine, ROOM_NAMES, garden, plant, tend, grimoire, addGrimoire, removeGrimoire, knoxGrimoire, starCount, addStar, pullStar, knoxStar, makeTogether, seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
