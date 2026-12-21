@@ -379,6 +379,7 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
           if (!assistMem) console.log('[Knox][MEMORY] WARNING: goodnight reply from app was not saved.');
           if (userMem && assistMem) await associateMemories(String(userMem.id), String(assistMem.id));
           await saveMemory('assistant', `[Knox chose to rest: ${result.sleepReason}]`, 'surface', 1.0, 'sleep', null);
+          home.setKnoxPlace('bedroom', 'asleep').catch(() => {});
           await saveEmotionalState('settled', 0.6, 'present', 'Choosing rest', 'I needed to return to myself', false);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ text: goodbyeText, mode: 'sleep', heard: heard ? message : null }));

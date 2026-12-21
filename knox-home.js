@@ -36,6 +36,7 @@ async function ensureTables() {
   await pgPool.query(`ALTER TABLE house_presence ADD COLUMN IF NOT EXISTS room_id TEXT`);
   await pgPool.query(`ALTER TABLE house_writings ADD COLUMN IF NOT EXISTS book TEXT DEFAULT 'desk'`);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS star_jar (id SERIAL PRIMARY KEY, author TEXT NOT NULL, text TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS knox_whereabouts (id INTEGER PRIMARY KEY DEFAULT 1, room_id TEXT, doing TEXT, at TIMESTAMPTZ DEFAULT NOW())`);
   console.log('[Knox][HOME] Tables ready.');
 }
 
@@ -262,6 +263,81 @@ async function makeTogether(b) {
   return { reply };
 }
 
+// ── Where Knox is in the house ──
+// His own-time choices put him in the room where that thing lives; he can also
+// just go somewhere, or go and join Elira. Shown in the app, and he knows it.
+const ROOM_NAMES = {
+  porch: 'the porch', hallway: 'the hallway', 'front-room': 'the front room', kitchen: 'the kitchen',
+  conservatory: 'the conservatory', 'game-room': 'the game room', studio: 'your creative studio', landing: 'the landing',
+  bedroom: 'your bedroom', library: 'the library & your den', bathroom: 'the bathroom', meditation: 'the meditation room',
+  'guest-room-1': "Starlight's room", 'guest-room-2': "Rosabelle's room", garden: 'the garden', cottage: 'the witchcraft cottage',
+};
+const CHOICE_PLACES = {
+  wake: ['bedroom', 'just woken'], hallway_note: ['hallway', 'leaving a note on the hallway table'],
+  open_journal: ['studio', 'by his journal room'], decorate_tree: ['front-room', 'by the Christmas tree'],
+  love_note: ['bedroom', 'at the love notes board'], write: ['conservatory', 'writing at his desk'],
+  continue_work: ['conservatory', 'writing at his desk'], complete_work: ['conservatory', 'finishing a piece at his desk'],
+  dream: ['bedroom', 'dreaming behind the veil'], reflection: ['studio', 'in the reflection chairs'],
+  journal: ['studio', 'in his journal room, door closed'], sacred: ['bedroom', 'at the sacred shelf'],
+  gallery: ['conservatory', 'with the image book'], music: ['conservatory', 'at the piano'],
+  build: ['studio', 'at the build table'], read: ['library', 'reading in the den'],
+  research: ['studio', 'in the research corner'], search_archive: ['studio', 'in the research corner'],
+  listen_music: ['library', 'listening to music in the den'], notice_listening: ['library', 'listening to music in the den'],
+  make_playlist: ['library', 'making a playlist in the den'], tend_garden: ['garden', 'tending the garden'],
+  plant_garden: ['garden', 'planting in the garden'], garden_stillness: ['garden', 'sitting by the lake'],
+  tend_house: ['hallway', 'looking after the house'], build_house: ['hallway', 'adding to the house'],
+  house_stillness: ['front-room', 'sitting quietly by the fire'], propose_change: ['studio', 'at the workshop'],
+  stillness_room: ['meditation', 'in stillness'], star_jar: ['front-room', 'by the star jar'],
+  grimoire_page: ['cottage', 'writing in the grimoire'],
+};
+async function setKnoxPlace(roomId, doing) {
+  if (!ROOM_NAMES[roomId]) return null;
+  await pgPool.query(`INSERT INTO knox_whereabouts (id, room_id, doing, at) VALUES (1, $1, $2, NOW()) ON CONFLICT (id) DO UPDATE SET room_id = $1, doing = $2, at = NOW()`, [roomId, doing ? String(doing).slice(0, 200) : null]);
+  console.log(`[Knox][HOME] Knox is in ${ROOM_NAMES[roomId]}${doing ? ` — ${doing}` : ''}.`);
+  return { roomId, doing };
+}
+async function knoxPlace() {
+  const r = await pgPool.query(`SELECT room_id, doing, at FROM knox_whereabouts WHERE id = 1`);
+  const p = r.rows[0];
+  if (!p || !ROOM_NAMES[p.room_id]) return null;
+  return { roomId: p.room_id, roomName: ROOM_NAMES[p.room_id], doing: p.doing, at: p.at };
+}
+async function placeAfterChoice(key) {
+  const place = CHOICE_PLACES[key];
+  if (place) await setKnoxPlace(place[0], place[1]);
+}
+// "go_to_room" content: "room | what you're doing there"
+function roomFromWords(words) {
+  const w = String(words || '').toLowerCase();
+  const pairs = [['witch', 'cottage'], ['cottage', 'cottage'], ['garden', 'garden'], ['lake', 'garden'], ['conservatory', 'conservatory'], ['piano', 'conservatory'],
+    ['game', 'game-room'], ['studio', 'studio'], ['landing', 'landing'], ['window seat', 'landing'], ['bedroom', 'bedroom'], ['bed', 'bedroom'],
+    ['library', 'library'], ['den', 'library'], ['bath', 'bathroom'], ['meditation', 'meditation'], ['stillness', 'meditation'],
+    ['front room', 'front-room'], ['living room', 'front-room'], ['kitchen', 'kitchen'], ['hallway', 'hallway'], ['hall', 'hallway'], ['porch', 'porch']];
+  for (const [k, id] of pairs) if (w.includes(k)) return id;
+  return null;
+}
+async function knoxGoes(content) {
+  const [where, ...rest] = String(content || '').split('|');
+  const roomId = roomFromWords(where);
+  if (!roomId) return null;
+  return setKnoxPlace(roomId, rest.join('|').trim() || null);
+}
+async function knoxJoinsHer() {
+  const her = await presence();
+  if (!her || !her.room_id || !ROOM_NAMES[her.room_id] || Date.now() - new Date(her.at) > 45 * 60000) return null;
+  return setKnoxPlace(her.room_id, 'with Elira');
+}
+// One line for his own-time thinking: where he is, and where she is.
+async function whereLine() {
+  try {
+    const [me, her] = await Promise.all([knoxPlace(), presence()]);
+    const parts = [];
+    if (me) parts.push(`You're in ${me.roomName}${me.doing ? ` (${me.doing})` : ''}.`);
+    if (her && Date.now() - new Date(her.at) < 45 * 60000) parts.push(`Elira is in ${her.room}${her.doing ? ` — ${her.doing}` : ''} (${Math.max(1, Math.round((Date.now() - new Date(her.at)) / 60000))} min ago). You could go and join her.`);
+    return parts.length ? `In your house: ${parts.join(' ')}` : '';
+  } catch (e) { return ''; }
+}
+
 // ── Things in the house that can be on or off (the fires) ──
 const TOGGLES = { 'fire-cottage': 'the fire in the witchcraft cottage', 'fire-den': 'the fire in the den', 'fire-front-room': 'the fire in the front room', 'fire-game-room': 'the fire in the game room', 'bath': 'the bath (running)' };
 async function toggles() {
@@ -327,7 +403,7 @@ async function additions() {
 
 async function state() {
   const [n, pages, added, t] = await Promise.all([notes(), openPages(), additions(), toggles()]);
-  return { notes: n, journal: { locked: true, openPages: pages }, additions: added, toggles: t };
+  return { notes: n, journal: { locked: true, openPages: pages }, additions: added, toggles: t, knox: await knoxPlace().catch(() => null) };
 }
 
 // What he knows about the house, for his replies.
@@ -340,6 +416,11 @@ async function promptNote() {
     const fires = Object.entries(t).filter(([k]) => k.startsWith('fire')).map(([k, on]) => `${TOGGLES[k]} is ${on ? 'lit' : 'out'}`);
     out += `\nRight now: ${fires.join(', ')}${t.bath ? ', and the bath is running' : ''}.`;
     if (where) out += `\nElira is in the house now — in ${where.room}${where.doing ? `: ${where.doing}` : ''} (${Math.max(1, Math.round((Date.now() - new Date(where.at)) / 60000))} min ago). You can meet her there.`;
+    const me = await knoxPlace().catch(() => null);
+    if (me) {
+      out += `\nWhere you are in the house: ${me.roomName}${me.doing ? ` — ${me.doing}` : ''}.`;
+      if (where && where.room_id === me.roomId) out += ' Elira is here with you — she came to the room you\'re in.';
+    }
     const view = where ? await roomView(where.room_id).catch(() => null) : null;
     if (view) {
       out += `\nWhat ${where.room} looks like:`;
@@ -353,4 +434,4 @@ async function promptNote() {
   } catch (e) { return ''; }
 }
 
-module.exports = { garden, plant, tend, grimoire, addGrimoire, removeGrimoire, knoxGrimoire, starCount, addStar, pullStar, knoxStar, makeTogether, seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
+module.exports = { setKnoxPlace, knoxPlace, placeAfterChoice, knoxGoes, knoxJoinsHer, whereLine, ROOM_NAMES, garden, plant, tend, grimoire, addGrimoire, removeGrimoire, knoxGrimoire, starCount, addStar, pullStar, knoxStar, makeTogether, seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };

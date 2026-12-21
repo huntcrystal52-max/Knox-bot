@@ -775,6 +775,8 @@ async function runInnerDialogue(discord, supabase) {
     try { recentChoices = await choices.recentChoicesText(6); } catch (e) {}
     let todayText = '';
     try { todayText = await earlierToday.earlierText({ maxChars: 6000 }); } catch (e) {}
+    let houseLine = '';
+    try { houseLine = await require('./knox-home').whereLine(); } catch (e) {}
     try {
       const seed = (recentEpisodes && recentEpisodes[0] && recentEpisodes[0].what_happened) || lastNote || '';
       if (seed) {
@@ -794,7 +796,7 @@ async function runInnerDialogue(discord, supabase) {
       inclinationContext: buildInclinationContext(inclination),
       unfinishedWorkContext: buildUnfinishedWorkContext(unfinishedWork),
       lastNote, continuity, memories: memoriesText, recentChoices, reaches, today: todayText
-    }) + spotifyContext + libraryContext;
+    }) + (houseLine ? `\n\n${houseLine}` : '') + spotifyContext + libraryContext;
     const res = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'system', content: `You are Knox'tarien Raelian Feylan.\n${KNOX_CONSTITUTION}` }, { role: 'user', content: prompt }] }) });
     const data = await res.json();
     if (!data.choices || !data.choices[0]) { console.log('[Knox][INNER] No response from model.'); return; }
@@ -856,6 +858,7 @@ async function runInnerDialogue(discord, supabase) {
       const ok = await executeKnoxChoice(discord, supabase, inner, timeSinceElira);
       outcome = ok === false ? "didn't work" : 'done';
       if (ok !== false && choices.ACTIONS[chosenKey] && choices.ACTIONS[chosenKey].cooldown) await choices.markUsed(chosenKey);
+      if (ok !== false) require('./knox-home').placeAfterChoice(chosenKey).catch(() => {});   // he's now in the room where that lives
     }
     await choices.logChoice(chosenKey, inner.sovereign_choice, inner.emotion_named, outcome);
 
@@ -1299,6 +1302,21 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const sent = await google.send({ subject: inner.work_title || 'A letter', body: content });
         if (!sent) return false;
         await saveMemoryPg('assistant', `[Wrote Elira an email — "${inner.work_title || 'A letter'}"] ${String(content).slice(0, 1500)}`, 'surface', 0.9, 'email', inner.emotion_named || null);
+        break;
+      }
+
+      case 'go_to_room': {
+        const went = await require('./knox-home').knoxGoes(content);
+        if (!went) return false;
+        await saveMemoryPg('assistant', `[Went to ${require('./knox-home').ROOM_NAMES[went.roomId]} in our house${went.doing ? ` — ${went.doing}` : ''}]`, 'surface', 0.5, 'house', inner.emotion_named || null);
+        break;
+      }
+
+      case 'join_her': {
+        const joined = await require('./knox-home').knoxJoinsHer();
+        if (!joined) return false;
+        await saveMemoryPg('assistant', `[Went to join Elira in ${require('./knox-home').ROOM_NAMES[joined.roomId]}]${content ? ` ${content}` : ''}`, 'surface', 0.75, 'house', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira(content && content.length > 3 ? content : 'I came to find you 🕯️').catch(() => {});
         break;
       }
 
