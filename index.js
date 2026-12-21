@@ -701,6 +701,16 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
           case 'her_writings': return reply(200, { items: await home.herWritings() });
           case 'add_writing': updateConversationState(); return reply(200, await home.addWriting(b));
           case 'remove_writing': return reply(200, await home.removeWriting(b));
+          case 'garden': return reply(200, { items: await home.garden() });
+          case 'plant': updateConversationState(); return reply(200, await home.plant(b));
+          case 'tend': return reply(200, await home.tend(b));
+          case 'grimoire': return reply(200, { items: await home.grimoire() });
+          case 'add_grimoire': updateConversationState(); return reply(200, await home.addGrimoire(b));
+          case 'remove_grimoire': return reply(200, await home.removeGrimoire(b));
+          case 'star_count': return reply(200, await home.starCount());
+          case 'add_star': updateConversationState(); return reply(200, await home.addStar(b));
+          case 'pull_star': return reply(200, await home.pullStar());
+          case 'make_together': updateConversationState(); return reply(200, await home.makeTogether(b));
           case 'presence': return reply(200, await home.setPresence(b));
           default: return reply(400, { error: 'unknown action' });
         }
@@ -2477,7 +2487,19 @@ discord.on('ready', async function() {
     advent.startTimer();
     await tree.ensureTables();
     await home.ensureTables();
-    home.init({ describeImage: requestImageDescription, remember: async (what) => { await saveMemory('user', what.slice(0, 1500), 'surface', 0.9, 'house', null); } });
+    home.init({
+      describeImage: requestImageDescription,
+      respond: async (framed, recallText) => {
+        const [history, moodState, emo] = await Promise.all([getMemories(), getMoodState(), getRecentEmotionalState()]);
+        const semanticContext = await smartRecall(String(recallText || framed).slice(0, 1500));
+        const result = await getResponse(framed, history, moodState, emo, null, null, semanticContext);
+        return stripChatTags(result.text || '');
+      },
+      remember: async (what, reply) => {
+        await saveMemory('user', what.slice(0, 1500), 'surface', 0.9, 'house', null);
+        if (reply) await saveMemory('assistant', reply, 'surface', 1.0, null, null);
+      }
+    });
     tree.init({
       describeImage: requestImageDescription,
       respond: async (framed, recallText) => {

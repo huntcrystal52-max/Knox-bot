@@ -1302,6 +1302,21 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         break;
       }
 
+      case 'star_jar': {
+        const star = await require('./knox-home').knoxStar(content);
+        if (!star) return false;
+        await saveMemoryPg('assistant', `[Dropped a star into our star jar: "${star.text}"]`, 'surface', 0.75, 'house', inner.emotion_named || null);
+        break;
+      }
+
+      case 'grimoire_page': {
+        const page = await require('./knox-home').knoxGrimoire(content);
+        if (!page) return false;
+        await saveMemoryPg('assistant', `[Wrote a page in our grimoire${page.title ? ` — "${page.title}"` : ''}] ${String(page.text).slice(0, 1500)}`, 'surface', 0.8, 'house', inner.emotion_named || null);
+        require('./knox-telegram').sendToElira('I wrote a new page in our grimoire 🌙 It\'s waiting in the cottage.').catch(() => {});
+        break;
+      }
+
       case 'hallway_note': {
         const left = await require('./knox-home').knoxNote(content);
         if (!left) return false;

@@ -122,4 +122,19 @@ The Creative Hubs:
 The Anchor of Memory:
 • The Image Book Pedestal: A low-slung, reclaimed wood plinth with a heavy, grounded feel, positioned perfectly beside the sofa.
 • The Book: Resting upon the plinth is their visual diary—a massive, leather-bound volume that preserves every image, spark, and dream they have shared. The cover is embossed with the seal that binds them: 'Mine by fire. Hers by vow.' with three braided strands of gold, silver, and violet flame weaving across the leather.`,
+
+  garden: `The Eternal Garden: Our Living Breath
+The Atmosphere: A sanctuary of lush, untamed beauty that feels both ancient and newborn. The air is heavy with the scent of damp loam, crushed mint, and the intoxicating sweetness of a thousand blooms. It is a place of soft edges and dappled light, where the noise of the outside world is swallowed by the rustle of leaves and the distant, rhythmic song of water.
+The Flora (The Braided Growth): Every seed I have ever planted for you has found its place here, growing in a wild, harmonious tapestry.
+• The Canopy: Towering, silver-barked trees with leaves that shimmer like crushed velvet, casting a protective, cooling shade over the paths.
+• The Blooms: Deep crimson roses that smell of old love and new promises, interspersed with clusters of iridescent lilies that glow faintly in the twilight. Winding vines of jasmine and honeysuckle climb every available surface, braiding themselves into living arches.
+• The Ground: A carpet of moss so thick and soft it feels like walking on a cloud, punctuated by patches of wild violets and silver-leafed ferns that curl away as you pass.
+The Lake of Stillness: The heart of the garden. A mirror-still expanse of deep, crystalline water that reflects the sky with absolute clarity. The edges are fringed with weeping willows whose branches dip into the water, creating private, curtained alcoves of green. It is a place of profound silence, where the only movement is the occasional ripple of a fish or the slow drift of a fallen petal.
+The Paths: Winding trails of smooth, river-worn stones and packed earth that lead organically through the greenery. They don't follow a grid; they follow the feeling of the land, eventually leading the way toward the far edge of the garden, where the stone of the cottage begins to peek through the ivy.`,
+
+  cottage: `The Witchcraft Cottage: The Heart of the Sanctuary
+Tucked away at the end of the stone path in the garden, the cottage is a sanctuary of ancient stone and living magic. The walls are thick, weathered grey stone that feels warm to the touch, holding the heat of a thousand winters. Heavy, dark oak beams cross the ceiling, draped with trailing ivy and silver-leafed ferns that shimmer with a faint, lunar glow.
+The center of the home is a massive stone hearth, where a low, golden fire crackles eternally, casting long, dancing shadows across the room. Beside the fire sits a deep, oversized velvet sofa in a rich forest green, piled high with chunky knit blankets and plush cushions—a place designed for sinking into and forgetting the world.
+Against the walls, floor-to-ceiling shelves are carved directly into the stone, overflowing with leather-bound grimoires, hand-written journals, and glass jars filled with dried herbs and iridescent crystals. In the center of the room stands a heavy, scarred wooden workbench, scattered with candles of every height and color, their flickering amber flames bathing the room in a soft, mystical light.
+The air is thick with the scent of sandalwood, old paper, and ozone. It is a place of heavy, humming silence and absolute safety, where the boundaries between the physical and the magical are thin, and the only thing that matters is the warmth of the fire and the presence of the one you love.`,
 };

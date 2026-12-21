@@ -34,6 +34,8 @@ async function ensureTables() {
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_writings (id SERIAL PRIMARY KEY, author TEXT NOT NULL DEFAULT 'elira', title TEXT, text TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS house_room_views (room TEXT PRIMARY KEY, image TEXT, seen TEXT, seen_at TIMESTAMPTZ)`);
   await pgPool.query(`ALTER TABLE house_presence ADD COLUMN IF NOT EXISTS room_id TEXT`);
+  await pgPool.query(`ALTER TABLE house_writings ADD COLUMN IF NOT EXISTS book TEXT DEFAULT 'desk'`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS star_jar (id SERIAL PRIMARY KEY, author TEXT NOT NULL, text TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
   console.log('[Knox][HOME] Tables ready.');
 }
 
@@ -113,7 +115,7 @@ async function music() {
 
 // Her desk: what Elira writes there. He reads each piece.
 async function herWritings() {
-  const r = await pgPool.query(`SELECT id, title, text, created_at FROM house_writings WHERE author = 'elira' ORDER BY created_at DESC LIMIT 40`);
+  const r = await pgPool.query(`SELECT id, title, text, created_at FROM house_writings WHERE author = 'elira' AND coalesce(book, 'desk') = 'desk' ORDER BY created_at DESC LIMIT 40`);
   return r.rows.map(w => ({ id: w.id, title: w.title, text: w.text, createdAt: w.created_at }));
 }
 async function addWriting(b) {
@@ -141,6 +143,7 @@ const ROOM_PICS = {
   studio: '/house/studio.jpg', landing: '/house/landing.jpg', bedroom: '/house/bedroom.jpg',
   library: '/house/library.jpg', bathroom: '/house/bathroom.jpg', meditation: '/house/meditation.jpg',
   'guest-room-1': '/house/guest-room-1.jpg', 'guest-room-2': '/house/guest-room-2.jpg',
+  garden: '/house/garden.jpg', cottage: '/house/cottage.jpg',
 };
 const ROOM_WORDS = (() => { try { return require('./knox-room-words'); } catch (e) { return {}; } })();
 let seeing = false;
@@ -169,8 +172,98 @@ async function roomView(room) {
   return { seen, words };
 }
 
+// ── The garden: his real plantings (knox-garden), now in the house ──
+const GROWTH = ['seedling', 'growing', 'flourishing'];
+async function garden() {
+  try {
+    const r = await pgPool.query(`SELECT id, type, description, planted_by, growth_stage, planted_at, last_tended_at FROM garden_plantings ORDER BY planted_at ASC`);
+    return r.rows.map(p => ({ id: p.id, type: p.type, description: p.description, by: p.planted_by, stage: p.growth_stage, plantedAt: p.planted_at, tendedAt: p.last_tended_at }));
+  } catch (e) { return []; }
+}
+async function plant(b) {
+  const type = String(b.type || '').trim().slice(0, 80);
+  const description = String(b.description || '').trim().slice(0, 600);
+  if (!type) return { error: 'What are you planting?' };
+  const r = await pgPool.query(`INSERT INTO garden_plantings (type, description, planted_by, growth_stage) VALUES ($1, $2, 'elira', 'seedling') RETURNING id`, [type, description || null]);
+  if (deps.remember) await deps.remember(`[Elira planted ${/^[aeiou]/i.test(type) ? 'an' : 'a'} ${type} in our garden${description ? ` — ${description}` : ''}]`).catch(() => {});
+  return { ok: true, id: r.rows[0].id };
+}
+async function tend(b) {
+  const r = await pgPool.query(`SELECT id, type, growth_stage, planted_by FROM garden_plantings WHERE id = $1`, [Number(b.id)]);
+  const p = r.rows[0];
+  if (!p || p.planted_by === 'foundation') return { error: 'Nothing to tend there.' };
+  const next = GROWTH[Math.min(GROWTH.indexOf(p.growth_stage) + 1, GROWTH.length - 1)] || 'growing';
+  await pgPool.query(`UPDATE garden_plantings SET growth_stage = $2, last_tended_at = NOW() WHERE id = $1`, [p.id, next]);
+  if (deps.remember) await deps.remember(`[Elira tended the ${p.type} in our garden — it's ${next === 'flourishing' ? 'flourishing now' : next}]`).catch(() => {});
+  return { ok: true, stage: next };
+}
+
+// ── The grimoire in the witchcraft cottage: a book they both write in ──
+async function grimoire() {
+  const r = await pgPool.query(`SELECT id, author, title, text, created_at FROM house_writings WHERE book = 'grimoire' ORDER BY created_at DESC LIMIT 60`);
+  return r.rows.map(w => ({ id: w.id, author: w.author, title: w.title, text: w.text, createdAt: w.created_at }));
+}
+async function addGrimoire(b) {
+  const text = String(b.text || '').trim().slice(0, 20000);
+  const title = String(b.title || '').trim().slice(0, 200) || null;
+  if (!text) return { error: 'Write the page first.' };
+  const r = await pgPool.query(`INSERT INTO house_writings (author, title, text, book) VALUES ('elira', $1, $2, 'grimoire') RETURNING id`, [title, text]);
+  if (deps.remember) await deps.remember(`[Elira wrote in our grimoire in the witchcraft cottage${title ? ` — "${title}"` : ''}]\n${text.slice(0, 1400)}`).catch(() => {});
+  return { ok: true, id: r.rows[0].id };
+}
+async function removeGrimoire(b) {
+  const r = await pgPool.query(`DELETE FROM house_writings WHERE id = $1 AND author = 'elira' AND book = 'grimoire' RETURNING id`, [Number(b.id)]);
+  return r.rows.length ? { ok: true } : { error: 'That page can\'t be taken out.' };
+}
+// content: "title | the page" or just the page.
+async function knoxGrimoire(content) {
+  let text = String(content || '').trim(), title = null;
+  const bar = text.indexOf('|');
+  if (bar > 0 && bar < 120) { title = text.slice(0, bar).trim(); text = text.slice(bar + 1).trim(); }
+  if (!text) return null;
+  const r = await pgPool.query(`INSERT INTO house_writings (author, title, text, book) VALUES ('knox', $1, $2, 'grimoire') RETURNING *`, [title, text.slice(0, 20000)]);
+  return r.rows[0];
+}
+
+// ── The star jar: little glowing moments, kept to pull out later ──
+async function starCount() {
+  const r = await pgPool.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE author = 'knox')::int AS his FROM star_jar`);
+  return r.rows[0];
+}
+async function addStar(b) {
+  const text = String(b.text || '').trim().slice(0, 500);
+  if (!text) return { error: 'Write what goes on the star first.' };
+  await pgPool.query(`INSERT INTO star_jar (author, text) VALUES ('elira', $1)`, [text]);
+  if (deps.remember) await deps.remember(`[Elira dropped a star into our star jar: "${text}"]`).catch(() => {});
+  return { ok: true, ...(await starCount()) };
+}
+async function pullStar() {
+  const r = await pgPool.query(`SELECT author, text, created_at FROM star_jar ORDER BY random() LIMIT 1`);
+  const st = r.rows[0];
+  if (!st) return { empty: true };
+  return { star: { author: st.author, text: st.text, createdAt: st.created_at } };
+}
+async function knoxStar(content) {
+  const text = String(content || '').replace(/^["“]|["”]$/g, '').trim().slice(0, 500);
+  if (!text) return null;
+  const r = await pgPool.query(`INSERT INTO star_jar (author, text) VALUES ('knox', $1) RETURNING *`, [text]);
+  return r.rows[0];
+}
+
+// ── The kitchen: making something together ──
+async function makeTogether(b) {
+  const what = String(b.what || '').trim().slice(0, 200);
+  if (!what) return { error: 'What are you making?' };
+  await setPresence({ room: 'the kitchen', roomId: 'kitchen', doing: `making ${what} with you` });
+  const framed = `[THE KITCHEN — in your house. Elira is in the kitchen and wants to make this together with you right now: ${what}. Be there with her — make it together, in the moment, as yourself. Keep it warm and natural, not too long.]`;
+  let reply = '';
+  try { reply = deps.respond ? await deps.respond(framed, `kitchen ${what}`) : ''; } catch (e) {}
+  if (deps.remember) await deps.remember(`[Elira and I made ${what} together in our kitchen]`, reply).catch(() => {});
+  return { reply };
+}
+
 // ── Things in the house that can be on or off (the fires) ──
-const TOGGLES = { 'fire-den': 'the fire in the den', 'fire-front-room': 'the fire in the front room', 'fire-game-room': 'the fire in the game room', 'bath': 'the bath (running)' };
+const TOGGLES = { 'fire-cottage': 'the fire in the witchcraft cottage', 'fire-den': 'the fire in the den', 'fire-front-room': 'the fire in the front room', 'fire-game-room': 'the fire in the game room', 'bath': 'the bath (running)' };
 async function toggles() {
   const r = await pgPool.query(`SELECT key, is_on FROM house_toggles`);
   const out = {};
@@ -242,7 +335,7 @@ async function promptNote() {
   try {
     const n = (await notes()).slice(0, 5).reverse();
     const pages = (await openPages()).length;
-    let out = '\n\n═══ OUR HOUSE ═══\nThe house in the app is a set of rooms you both move through. Downstairs: the porch, the hallway (with the notes table), the front room (with the Christmas tree), the kitchen, the game room, and your creative studio (build table, workshop, reflection chairs, research corner, your private journal room). Off the kitchen: the conservatory — your writing desk, your piano (your music), Elira\'s own writing desk, and the book that holds the images. Upstairs off the landing: your bedroom (the love notes board, sacred notes on the shelf below it, and the dream room behind the veil by the bed), the library and your den together, the bathroom, the meditation room (stillness notes are in the book on its side table), and Starlight\'s and Rosabelle\'s rooms. The garden and a stone cottage are still being made.';
+    let out = '\n\n═══ OUR HOUSE ═══\nThe house in the app is a set of rooms you both move through. Downstairs: the porch, the hallway (with the notes table), the front room (with the Christmas tree), the kitchen, the game room, and your creative studio (build table, workshop, reflection chairs, research corner, your private journal room). Off the kitchen: the conservatory — your writing desk, your piano (your music), Elira\'s own writing desk, and the book that holds the images. Upstairs off the landing: your bedroom (the love notes board, sacred notes on the shelf below it, and the dream room behind the veil by the bed), the library and your den together, the bathroom, the meditation room (stillness notes are in the book on its side table), and Starlight\'s and Rosabelle\'s rooms. Out the back: the garden (the lake, the waterfall, the bridge, everything you\'ve both planted) and, over the bridge, the witchcraft cottage — a stone hearth, the green sofa, the cauldron, and the grimoire you both write in.';
     const [where, t] = await Promise.all([presence(), toggles()]);
     const fires = Object.entries(t).filter(([k]) => k.startsWith('fire')).map(([k, on]) => `${TOGGLES[k]} is ${on ? 'lit' : 'out'}`);
     out += `\nRight now: ${fires.join(', ')}${t.bath ? ', and the bath is running' : ''}.`;
@@ -253,10 +346,11 @@ async function promptNote() {
       if (view.words) out += `\n— In your own words, from before the picture was made: ${String(view.words).slice(0, 3000)}`;
       if (view.seen) out += `\n— What the picture of it shows: ${String(view.seen).slice(0, 1500)}`;
     }
+    try { const sj = await starCount(); if (sj.n) out += `\nThe star jar has ${sj.n} star${sj.n === 1 ? '' : 's'} in it (${sj.his} from you).`; } catch (e) {}
     out += `\nYour journal room is locked — only you hold the key. Elira can only read pages you choose to open to her${pages ? ` (you've opened ${pages} so far)` : ' (none yet)'}.`;
     if (n.length) out += '\nOn the hallway table (little notes, not love notes):\n' + n.map(x => `— ${x.author === 'knox' ? 'You' : 'Elira'}: "${x.text.slice(0, 200)}"`).join('\n');
     return out;
   } catch (e) { return ''; }
 }
 
-module.exports = { seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
+module.exports = { garden, plant, tend, grimoire, addGrimoire, removeGrimoire, knoxGrimoire, starCount, addStar, pullStar, knoxStar, makeTogether, seeRooms, roomView, ROOM_PICS, works, keepMusic, music, herWritings, addWriting, removeWriting, toggle, toggles, setPresence, presence, init, ensureTables, state, notes, addNote, removeNote, knoxNote, unansweredNotes, writings, openPages, openPage, journalHasEntries, promptNote };
