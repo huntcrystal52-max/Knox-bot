@@ -142,7 +142,7 @@ const ROOM_PICS = {
   library: '/house/library.jpg', bathroom: '/house/bathroom.jpg', meditation: '/house/meditation.jpg',
   'guest-room-1': '/house/guest-room-1.jpg', 'guest-room-2': '/house/guest-room-2.jpg',
 };
-const ROOM_WORDS = {};
+const ROOM_WORDS = (() => { try { return require('./knox-room-words'); } catch (e) { return {}; } })();
 let seeing = false;
 async function seeRooms(origin) {
   if (seeing || !deps.describeImage || !/^https:\/\//.test(String(origin || ''))) return;
@@ -250,7 +250,7 @@ async function promptNote() {
     const view = where ? await roomView(where.room_id).catch(() => null) : null;
     if (view) {
       out += `\nWhat ${where.room} looks like:`;
-      if (view.words) out += `\n— In your own words, from before the picture was made: ${String(view.words).slice(0, 1200)}`;
+      if (view.words) out += `\n— In your own words, from before the picture was made: ${String(view.words).slice(0, 3000)}`;
       if (view.seen) out += `\n— What the picture of it shows: ${String(view.seen).slice(0, 1500)}`;
     }
     out += `\nYour journal room is locked — only you hold the key. Elira can only read pages you choose to open to her${pages ? ` (you've opened ${pages} so far)` : ' (none yet)'}.`;
