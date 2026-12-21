@@ -352,7 +352,7 @@ async function toggle(b) {
   const cur = (await toggles())[b.key];
   const on = typeof b.on === 'boolean' ? b.on : !cur;
   await pgPool.query(`INSERT INTO house_toggles (key, is_on, changed_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO UPDATE SET is_on = $2, changed_at = NOW()`, [b.key, on]);
-  await setPresence({ room: b.room, doing: `${on ? (b.key.startsWith('fire') ? 'lit' : 'ran') : (b.key.startsWith('fire') ? 'put out' : 'drained')} ${TOGGLES[b.key]}` });
+  if (b.by !== 'knox') await setPresence({ room: b.room, doing: `${on ? (b.key.startsWith('fire') ? 'lit' : 'ran') : (b.key.startsWith('fire') ? 'put out' : 'drained')} ${TOGGLES[b.key]}` });
   return { ok: true, key: b.key, on };
 }
 

@@ -1324,7 +1324,7 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         const home = require('./knox-home');
         const on = /off|out|drain|put out/.test(state || '') ? false : true;
         const room = { bath: 'bathroom', 'fire-cottage': 'cottage', 'fire-game-room': 'game-room', 'fire-front-room': 'front-room', 'fire-den': 'library' }[key];
-        await home.toggle({ key, on, room: home.ROOM_NAMES[room] });
+        await home.toggle({ key, on, room: home.ROOM_NAMES[room], by: 'knox' });
         await home.setKnoxPlace(room, key === 'bath' ? (on ? 'running the bath' : 'draining the bath') : (on ? 'lighting the fire' : 'letting the fire die down'));
         await saveMemoryPg('assistant', `[${key === 'bath' ? (on ? 'Ran the bath' : 'Drained the bath') : (on ? 'Lit' : 'Put out')}${key === 'bath' ? '' : ` the fire in ${home.ROOM_NAMES[room]}`}]`, 'surface', 0.5, 'house', inner.emotion_named || null);
         break;
