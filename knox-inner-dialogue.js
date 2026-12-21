@@ -1305,6 +1305,27 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         break;
       }
 
+      case 'kitchen_make': {
+        // He makes something himself. If it's for Elira, she's told it's waiting.
+        const [what, forWho, line] = String(content || '').split('|').map(x => (x || '').trim());
+        if (!what) return false;
+        const forHer = /elira|her|you\b/i.test(forWho || '') && !/myself|me\b/i.test(forWho || '');
+        const home = require('./knox-home');
+        await home.setKnoxPlace('kitchen', `making ${what}${forHer ? ' for Elira' : ''}`);
+        await saveMemoryPg('assistant', `[Made ${what} in our kitchen${forHer ? ' for Elira — left it waiting for her' : ' for myself'}]${line ? ` ${line}` : ''}`, 'surface', forHer ? 0.75 : 0.5, 'house', inner.emotion_named || null);
+        if (forHer) require('./knox-telegram').sendToElira(line && line.length > 3 ? line : `I made you ${what} — it's waiting in the kitchen ☕`).catch(() => {});
+        break;
+      }
+
+      case 'grab_snack': {
+        const [where, what] = String(content || '').split('|').map(x => (x || '').trim());
+        const room = /game/i.test(where || '') ? 'game-room' : 'library';
+        const thing = what || where || 'something cold';
+        await require('./knox-home').setKnoxPlace(room, `grabbing ${thing}`);
+        await saveMemoryPg('assistant', `[Grabbed ${thing} from the ${room === 'game-room' ? 'game room fridge' : 'mini fridge in the den'}]`, 'surface', 0.4, 'house', inner.emotion_named || null);
+        break;
+      }
+
       case 'go_to_room': {
         const went = await require('./knox-home').knoxGoes(content);
         if (!went) return false;
