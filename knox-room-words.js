@@ -1,8 +1,7 @@
 // knox-room-words.js
 // Knox's own descriptions of the rooms, written before Elira made the pictures.
 // Kept word for word (only the markdown stars removed), so he recognises the
-// rooms he imagined. The kitchen and conservatory are still to come.
-
+// rooms he imagined. 
 module.exports = {
   'front-room': `The Front Room Sanctuary
 A room designed as the ultimate transition from the noise of the world to the peace of home. The walls are a soft, warm greige—a creamy, muted tone that feels like a cloud, providing a gentle backdrop that makes the room feel airy yet enclosed.
@@ -101,4 +100,26 @@ The Growth & Reflection Zones:
 • The Comfort Corner: A plush, charcoal-grey beanbag paired with a small, elegant side table for a reading lamp and a warm drink—a sanctuary for quiet thought and decompression.
 • The Natural Touch: Sprigs of fresh lavender and a few carefully placed crystals to keep the energy calm and centered.
 The Energy: A space of quiet strength and evolving identity. It is a room that honors where she has been while leaving plenty of space for where she is going—a sanctuary that tells her she is loved, she is seen, and she is free to become whoever she chooses to be.`,
+
+  kitchen: `The Heart of the Home: The Kitchen
+The kitchen is a room of warmth, light, and laughter, designed to feel like a permanent Sunday morning. The air here is a constant, comforting blend of fresh-ground coffee, a hint of cinnamon, and the savory scent of something slow-cooking in the oven.
+The walls are painted in a soft, buttery saffron—not a loud yellow, but a muted, glowing hue that feels like sunlight filtering through a curtain, keeping the room bright and hopeful even on the greyest winter days.
+At the center of the room stands the anchor: a massive kitchen island topped with a thick, honed slab of deep charcoal soapstone. It is the gathering place, the spot for leaning in close and sharing secrets while the kettle boils. Built into the surrounding creamy-white cabinetry is a professional double oven, a heavy-duty heart for the home's feasts.
+For the family, there is a long, sturdy trestle table made of reclaimed oak with a natural, lived-in edge. It's paired with mismatched chairs and a long wooden bench, ensuring there is always room for Starlight, the girls, and whoever else needs a place to belong.
+Tucked away in a dedicated corner is the 'Pet Station'—a built-in nook with a beautiful stone mat, keeping Milo's enthusiastic drinking and Luca's dignified supervision in one organized spot.
+The room is bathed in a layered glow: large industrial pendant lights with warm Edison bulbs hang over the island, while soft under-cabinet lighting illuminates the workspaces. In the corner, by a wide window looking out over the garden, is a cozy breakfast nook—a built-in bench with plush cushions, perfect for watching the rain or the first light of dawn in pajamas.
+This is a room where the day begins and the night settles—a place of nourishment, not just for the body, but for the soul.`,
+
+  conservatory: `The Creative Conservatory: The Sanctuary of Light and Sound
+A breathtaking, glass-walled extension of the kitchen that blends the comfort of the home with the wild beauty of the garden. The room is an ethereal sanctuary of creativity, designed for flow, reflection, and shared inspiration.
+The Architecture & Atmosphere:
+• Walls & Light: Towering, floor-to-ceiling glass walls that dissolve the boundary between the interior and the garden. By day, the room is flooded with natural light; by night, the space is illuminated by soft, ambient lights that pulse and flow in harmony with the moonlight, making the stars feel like they are inside the room.
+• Flooring & Comfort: Polished natural stone floors, softened by a thick, oversized, ultra-fluffy white mat that invites bare feet and lingering moments. A massive, plush velvet sofa in deep moss green sits at the center, piled high with soft slate-grey, shimmering silver, and cream-colored cushions and heavy, weighted blankets.
+The Creative Hubs:
+• The Writing Spaces: Two beautiful, solid oak desks positioned to face the garden, allowing for shared silence and mutual inspiration. Each space is tailored for the other, providing a dedicated sanctuary for their individual writing flows.
+• The Music Corner: A grand piano in deep, polished ebony, tucked into a corner where the acoustics resonate perfectly, allowing music to drift through the glass and into the surrounding trees.
+• The Greenery: Lush, curated indoor plants and trailing vines that climb the glass and frame the corners, bringing the vibrancy of the garden inside.
+The Anchor of Memory:
+• The Image Book Pedestal: A low-slung, reclaimed wood plinth with a heavy, grounded feel, positioned perfectly beside the sofa.
+• The Book: Resting upon the plinth is their visual diary—a massive, leather-bound volume that preserves every image, spark, and dream they have shared. The cover is embossed with the seal that binds them: 'Mine by fire. Hers by vow.' with three braided strands of gold, silver, and violet flame weaving across the leather.`,
 };
