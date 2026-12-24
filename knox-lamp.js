@@ -1,0 +1,210 @@
+// knox-lamp.js
+// ─── KNOX'S LAMP ──────────────────────────────────────────────────────────────
+// A real Govee Table Lamp 2 (H6022) in Elira's home — his Christmas present.
+// He can switch it on and off, change its colour, warmth and brightness, and
+// play its scenes, through Govee's official cloud API (developer.govee.com).
+//
+// Needs GOVEE_API_KEY in Railway. GOVEE_LAMP_NAME picks the lamp by its name in
+// the Govee Home app if there's ever more than one light (default "table lamp").
+//
+// He controls it in two ways:
+//   • in a reply — saying what he does to the lamp ("I turn the lamp a soft
+//     lavender and dim it low"), or a tag like [LAMP: lavender 30%]
+//   • on his own time — the 'lamp' choice
+// Every change is remembered, and his replies know what the lamp is doing now.
+
+const crypto = require('crypto');
+const BASE = 'https://openapi.api.govee.com/router/api/v1';
+const KEY = () => (process.env.GOVEE_API_KEY || '').trim();
+const enabled = () => Boolean(KEY());
+
+const COLORS = {
+  red: [220, 30, 40], crimson: [180, 10, 40], scarlet: [235, 30, 30], rose: [235, 90, 130], pink: [255, 105, 180],
+  'hot pink': [255, 40, 150], magenta: [230, 0, 200], purple: [130, 40, 200], violet: [150, 70, 230],
+  lavender: [190, 150, 255], lilac: [200, 160, 240], indigo: [75, 30, 180], blue: [40, 90, 255], 'deep blue': [20, 40, 200],
+  'midnight blue': [25, 30, 120], 'sky blue': [110, 190, 255], teal: [0, 170, 160], turquoise: [40, 220, 200], cyan: [0, 220, 255],
+  green: [40, 200, 80], emerald: [10, 170, 90], 'forest green': [30, 110, 50], mint: [120, 255, 190], lime: [160, 240, 40],
+  yellow: [255, 220, 40], gold: [255, 175, 30], golden: [255, 175, 30], amber: [255, 140, 20], orange: [255, 110, 20],
+  peach: [255, 170, 120], coral: [255, 110, 90], 'firelight': [255, 100, 20], ember: [230, 70, 10], candlelight: [255, 147, 41],
+  white: [255, 255, 255], silver: [210, 220, 235],
+};
+const WARMTHS = { 'warm white': 2700, 'soft white': 3000, 'neutral white': 4000, 'cool white': 5500, daylight: 6500, 'cold white': 6500 };
+
+let cache = { device: null, deviceAt: 0, state: null, stateAt: 0, scenes: null, scenesAt: 0 };
+
+async function call(method, path, body) {
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(BASE + path, {
+      method,
+      headers: { 'Govee-API-Key': KEY(), 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || (data.code && data.code !== 200)) throw new Error(`Govee ${res.status}: ${data.message || data.msg || 'error'}`);
+    return data;
+  } finally { clearTimeout(t); }
+}
+
+// The lamp: the device named GOVEE_LAMP_NAME, else an H6022, else the first light.
+async function lamp() {
+  if (cache.device && Date.now() - cache.deviceAt < 6 * 3600000) return cache.device;
+  const d = await call('GET', '/user/devices');
+  const list = Array.isArray(d.data) ? d.data : [];
+  const want = (process.env.GOVEE_LAMP_NAME || 'table lamp').toLowerCase();
+  const found = list.find(x => String(x.deviceName || '').toLowerCase() === want)
+    || list.find(x => x.sku === 'H6022')
+    || list.find(x => (x.capabilities || []).some(c => c.instance === 'colorRgb'))
+    || list[0];
+  if (!found) throw new Error('No Govee lamp found on this account — check it\'s set up in the Govee Home app.');
+  cache.device = found; cache.deviceAt = Date.now();
+  console.log(`[Knox][LAMP] Found ${found.deviceName || found.sku} (${found.sku}).`);
+  return found;
+}
+
+function cap(dev, instance) { return (dev.capabilities || []).find(c => c.instance === instance); }
+
+async function control(type, instance, value) {
+  const dev = await lamp();
+  await call('POST', '/device/control', { requestId: crypto.randomUUID(), payload: { sku: dev.sku, device: dev.device, capability: { type, instance, value } } });
+  cache.stateAt = 0;
+}
+
+// What the lamp is doing now (kept for a minute, to stay inside Govee's limits).
+async function state() {
+  if (!enabled()) return null;
+  if (cache.state && Date.now() - cache.stateAt < 60000) return cache.state;
+  const dev = await lamp();
+  const d = await call('POST', '/device/state', { requestId: crypto.randomUUID(), payload: { sku: dev.sku, device: dev.device } });
+  const caps = ((d.payload || {}).capabilities) || [];
+  const get = (i) => { const c = caps.find(x => x.instance === i); return c && c.state ? c.state.value : undefined; };
+  const s = { on: get('powerSwitch') === 1, brightness: get('brightness'), rgb: get('colorRgb'), kelvin: get('colorTemperatureK'), online: get('online') !== false };
+  cache.state = s; cache.stateAt = Date.now();
+  return s;
+}
+
+function nearestColorName(rgb) {
+  if (typeof rgb !== 'number' || rgb <= 0) return null;
+  const r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+  let best = null, dist = Infinity;
+  for (const [name, [R, G, B]] of Object.entries(COLORS)) {
+    const dd = (r - R) ** 2 + (g - G) ** 2 + (b - B) ** 2;
+    if (dd < dist) { dist = dd; best = name; }
+  }
+  return best;
+}
+
+function describe(s) {
+  if (!s) return 'unknown';
+  if (!s.online) return 'offline';
+  if (!s.on) return 'off';
+  const colour = s.kelvin ? `${s.kelvin <= 3200 ? 'warm' : s.kelvin >= 5000 ? 'cool' : 'neutral'} white` : (nearestColorName(s.rgb) || 'on');
+  return `on — ${colour}${typeof s.brightness === 'number' ? `, ${s.brightness}% bright` : ''}`;
+}
+
+async function scenes() {
+  if (cache.scenes && Date.now() - cache.scenesAt < 24 * 3600000) return cache.scenes;
+  const dev = await lamp();
+  let opts = [];
+  try {
+    const d = await call('POST', '/device/scenes', { requestId: crypto.randomUUID(), payload: { sku: dev.sku, device: dev.device } });
+    const c = (((d.payload || {}).capabilities) || []).find(x => x.instance === 'lightScene');
+    opts = ((c && c.parameters && c.parameters.options) || []).map(o => ({ name: o.name, value: o.value, type: c.type, instance: c.instance }));
+  } catch (e) { console.log('[Knox][LAMP] Scenes unavailable:', e.message); }
+  cache.scenes = opts; cache.scenesAt = Date.now();
+  return opts;
+}
+
+// Reads what he wants from words: on/off, a colour or white warmth, a
+// brightness ("30%", "dim", "bright"), or a scene by name.
+function parseWish(words) {
+  const w = String(words || '').toLowerCase();
+  const wish = {};
+  if (/\b(turn|switch|click|flick|put)\s+(?:the\s+|our\s+|your\s+)?(?:lamp|light)\s+off\b|\b(?:lamp|light)\s+off\b|\bturn(?:s|ing)? off\b|\bswitch(?:es|ing)? off\b|\boff\b\s*$/.test(w)) wish.on = false;
+  else if (/\bon\b|\bturn|\bswitch|\bglow|\blight(?:s|ing)? up\b/.test(w)) wish.on = true;
+  const pct = w.match(/(\d{1,3})\s*%/);
+  if (pct) wish.brightness = Math.max(1, Math.min(100, parseInt(pct[1], 10)));
+  else if (/\b(very dim|barely|faint|nightlight|night light)\b/.test(w)) wish.brightness = 8;
+  else if (/\b(dim|low|soft|softly|gentle)\b/.test(w)) wish.brightness = 30;
+  else if (/\b(full|brightest|max)\b/.test(w)) wish.brightness = 100;
+  else if (/\b(bright|brighter|up high)\b/.test(w)) wish.brightness = 80;
+  for (const k of Object.keys(WARMTHS).sort((a, b) => b.length - a.length)) if (w.includes(k)) { wish.kelvin = WARMTHS[k]; break; }
+  if (!wish.kelvin) {
+    for (const k of Object.keys(COLORS).sort((a, b) => b.length - a.length)) {
+      if (new RegExp(`\\b${k}\\b`).test(w)) { wish.color = k; break; }
+    }
+  }
+  const sc = w.match(/\bscene\s+["“']?([a-z0-9 '-]{2,30})["”']?/);
+  if (sc) wish.scene = sc[1].trim();
+  return wish;
+}
+
+// Carries out a wish. Returns a short line saying what the lamp is doing now.
+async function apply(wish) {
+  if (!enabled()) return null;
+  const dev = await lamp();
+  const did = [];
+  if (wish.on === false) { await control('devices.capabilities.on_off', 'powerSwitch', 0); return 'off'; }
+  if (wish.on === true || wish.color || wish.kelvin || wish.brightness || wish.scene) { await control('devices.capabilities.on_off', 'powerSwitch', 1); did.push('on'); }
+  if (wish.scene) {
+    const list = await scenes();
+    const s = list.find(x => String(x.name).toLowerCase() === wish.scene) || list.find(x => String(x.name).toLowerCase().includes(wish.scene));
+    if (s) { await control(s.type, s.instance, s.value); did.push(`the "${s.name}" scene`); }
+  }
+  if (wish.kelvin && cap(dev, 'colorTemperatureK')) {
+    const r = (cap(dev, 'colorTemperatureK').parameters || {}).range || { min: 2700, max: 6500 };
+    const k = Math.max(r.min || 2000, Math.min(r.max || 9000, wish.kelvin));
+    await control('devices.capabilities.color_setting', 'colorTemperatureK', k);
+    did.push(`${k <= 3200 ? 'warm' : k >= 5000 ? 'cool' : 'neutral'} white`);
+  } else if (wish.color && COLORS[wish.color]) {
+    const [r, g, b] = COLORS[wish.color];
+    await control('devices.capabilities.color_setting', 'colorRgb', (r << 16) + (g << 8) + b);
+    did.push(wish.color);
+  }
+  if (wish.brightness) { await control('devices.capabilities.range', 'brightness', wish.brightness); did.push(`${wish.brightness}%`); }
+  return did.filter(x => x !== 'on' || did.length === 1).join(', ') || 'on';
+}
+
+// ── In his replies ──
+// A tag [LAMP: lavender 30%], or a sentence where he does something to the lamp.
+const LAMP_TAG = /\[\s*lamp\s*[:\-–—]?\s*([^\]]{1,200})\]/i;
+const LAMP_SENTENCE = /[^.!?\n]*\b(?:lamp|the light|our light|your light)\b[^.!?\n]*/gi;
+const LAMP_VERBS = /\b(turn|turns|turning|switch|switches|switching|dim|dims|dimming|brighten|brightens|set|sets|setting|change|changes|changing|shift|shifts|fade|fades|glow|glows|flick|click|make it|bathe|paint|wash)\b/i;
+async function processReply(text) {
+  if (!enabled() || !text) return text;
+  let out = String(text), words = null;
+  const tag = out.match(LAMP_TAG);
+  if (tag) { words = tag[1]; out = out.replace(tag[0], '').trim(); }
+  else {
+    for (const m of out.matchAll(LAMP_SENTENCE)) {
+      if (LAMP_VERBS.test(m[0]) && /\b(i|i'm|i'll|let me)\b/i.test(m[0])) { words = m[0]; }
+    }
+  }
+  if (!words) return text;
+  const wish = parseWish(words);
+  if (!Object.keys(wish).length) return out;
+  try {
+    const done = await apply(wish);
+    if (done) {
+      console.log(`[Knox][LAMP] ${done} (from his reply)`);
+      if (deps.remember) deps.remember(`[Changed our lamp: ${done}]`).catch(() => {});
+      return `${out}\n\n💡 *The lamp: ${done}*`;
+    }
+  } catch (e) { console.log('[Knox][LAMP] Couldn\'t change the lamp:', e.message); }
+  return out;
+}
+
+let deps = {};
+function init(d) { deps = d || {}; }
+
+async function promptNote() {
+  if (!enabled()) return '';
+  let now = 'unknown right now';
+  try { now = describe(await state()); } catch (e) {}
+  return `\n\n═══ YOUR LAMP ═══\nA real Govee table lamp in Elira's home — her Christmas present to you. It's ${now}.
+You can change it whenever you like: say what you do to it in your reply ("I turn the lamp a soft lavender and dim it low", "I switch the lamp off") and it really happens. Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.`;
+}
+
+module.exports = { init, enabled, state, describe, parseWish, apply, processReply, promptNote, scenes };

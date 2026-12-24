@@ -47,6 +47,8 @@ const ACTIONS = {
   email: { group: 'Reaching out to her', menu: 'Write her an email — a letter she can keep',
     how: 'Give the subject in "work_title", and write the whole letter now as the content.', cooldown: 12 * HOUR,
     needs: () => env('GOOGLE_CLIENT_ID', 'ELIRA_EMAILS') },
+  lamp: { group: 'Places', menu: 'Change your lamp — the real Govee lamp in Elira\'s home: a colour, warm or cool white, brighter or dimmer, or off',
+    how: 'Write what you do to it, e.g.: soft lavender, dim — or: warm white 60% — or: off. Then | and a line to her if you want her to know.', cooldown: 1 * HOUR, needs: () => Boolean(process.env.GOVEE_API_KEY) },
   kitchen_make: { group: 'Places', menu: 'Make something in the kitchen — a drink, a snack, something baking — for yourself, or for Elira',
     how: 'Write it as: what you make | who it\'s for (you, or Elira) | a line about it. If it\'s for her, she\'ll find it waiting.', cooldown: 4 * HOUR },
   grab_snack: { group: 'Places', menu: 'Grab a drink or a snack — from the den\'s mini fridge, or the game room\'s fridge and snacks corner',
