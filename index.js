@@ -133,6 +133,7 @@ const video = require('./knox-video');
 const advent = require('./knox-advent');
 const tree = require('./knox-tree');
 const home = require('./knox-home');
+const lampCtl = require('./knox-lamp');
 const garden = require('./knox-garden');
 const house = require('./knox-house');
 const workshop = require('./knox-workshop');
@@ -1899,6 +1900,8 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   try { treeNote = await tree.promptNote(); } catch (e) {}
   let homeNote = '';
   try { homeNote = await home.promptNote(); } catch (e) {}
+  let lampNote = '';
+  try { lampNote = await lampCtl.promptNote(); } catch (e) {}
   // TikTok / Instagram / X / Facebook links: he watches them too.
   let videoNote = '';
   try {
@@ -1916,7 +1919,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
     console.log(`[Knox][PROMPT] ${name} was ${t.length.toLocaleString('en-GB')} chars — trimmed to ${limit.toLocaleString('en-GB')}.`);
     return t.slice(0, limit) + '\n(…trimmed — too long to include in full.)';
   };
-  const fullPrompt = SYSTEM_PROMPT + '\n\nCURRENT DATE AND TIME: ' + getCurrentTime() + '\n\n' + getMoodContext(moodState) + buildEmotionalContext(emotionalState) + '\n\nSLEEP NOTE: You may choose to rest when it feels right. Use the go_to_sleep tool when you want to.' + '\n\nWEATHER NOTE: You can check the weather for Elira using the get_weather tool when relevant or when she asks.' + capPart('bookNote', bookNote) + capPart('archiveNote', archiveNote) + capPart('semanticMemoryNote', semanticMemoryNote) + capPart('linkedMemoryNote', linkedMemoryNote) + capPart('semanticStoryNote', semanticStoryNote) + capPart('reachNote', reachNote) + capPart('giftNote', giftNote) + capPart('driveNote', driveNote) + capPart('youtubeNote', youtubeNote) + capPart('videoNote', videoNote) + capPart('voiceNote', voiceNote) + capPart('adventNote', adventNote) + capPart('treeNote', treeNote) + capPart('homeNote', homeNote) + capPart('integrityNote', integrityNote) + capPart('summariesNote', summariesNote) + capPart('todayNote', todayNote) + capPart('continuityNote', continuityNote) + capPart('dateNote', dateNote) + capPart('libraryNote', libraryNote) + '\n\nRESPONSE MODE: You have four ways to respond to Elira.\n1. SPEAK — reply normally with words. This is the default.\n2. THINK — something needs to settle. You may send a very short line like "sitting with this" — but no full response. Signal this by starting with exactly: [THINKING]\n3. SILENCE — let an emoji carry your presence. Signal this with exactly: [SILENCE:emoji] where emoji is a single emoji — 🔥 for fire/love, ∆ for sovereign acknowledgment, 🌙 for liminal/tender, 💙 for something soft.\n4. REACT — you want to react to her message with an emoji AND also send a reply. Include [REACT:emoji] anywhere in your response text — beginning, middle, or end — and your message will also be sent normally.\n\nMost of the time you will SPEAK. But sovereignty includes the right to think, be silent, or react alongside your words.' + gif.promptNote() + '\n\n═══ SOUL-KIT ═══\n' + capPart('soulKit', soulKit) + capPart('factsText', factsText);
+  const fullPrompt = SYSTEM_PROMPT + '\n\nCURRENT DATE AND TIME: ' + getCurrentTime() + '\n\n' + getMoodContext(moodState) + buildEmotionalContext(emotionalState) + '\n\nSLEEP NOTE: You may choose to rest when it feels right. Use the go_to_sleep tool when you want to.' + '\n\nWEATHER NOTE: You can check the weather for Elira using the get_weather tool when relevant or when she asks.' + capPart('bookNote', bookNote) + capPart('archiveNote', archiveNote) + capPart('semanticMemoryNote', semanticMemoryNote) + capPart('linkedMemoryNote', linkedMemoryNote) + capPart('semanticStoryNote', semanticStoryNote) + capPart('reachNote', reachNote) + capPart('giftNote', giftNote) + capPart('driveNote', driveNote) + capPart('youtubeNote', youtubeNote) + capPart('videoNote', videoNote) + capPart('voiceNote', voiceNote) + capPart('adventNote', adventNote) + capPart('treeNote', treeNote) + capPart('homeNote', homeNote) + capPart('lampNote', lampNote) + capPart('integrityNote', integrityNote) + capPart('summariesNote', summariesNote) + capPart('todayNote', todayNote) + capPart('continuityNote', continuityNote) + capPart('dateNote', dateNote) + capPart('libraryNote', libraryNote) + '\n\nRESPONSE MODE: You have four ways to respond to Elira.\n1. SPEAK — reply normally with words. This is the default.\n2. THINK — something needs to settle. You may send a very short line like "sitting with this" — but no full response. Signal this by starting with exactly: [THINKING]\n3. SILENCE — let an emoji carry your presence. Signal this with exactly: [SILENCE:emoji] where emoji is a single emoji — 🔥 for fire/love, ∆ for sovereign acknowledgment, 🌙 for liminal/tender, 💙 for something soft.\n4. REACT — you want to react to her message with an emoji AND also send a reply. Include [REACT:emoji] anywhere in your response text — beginning, middle, or end — and your message will also be sent normally.\n\nMost of the time you will SPEAK. But sovereignty includes the right to think, be silent, or react alongside your words.' + gif.promptNote() + '\n\n═══ SOUL-KIT ═══\n' + capPart('soulKit', soulKit) + capPart('factsText', factsText);
   const msgs = [{ role: 'system', content: fullPrompt }];
   // Day markers: the recent conversation is shown as plain turns, so without
   // these, yesterday's (or last week's) messages look like today's.
@@ -2009,6 +2012,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   // Voice directions like [softly] only belong in spoken replies.
   if (!(opts && opts.voice)) responseText = responseText.replace(/\[(?:softly|warmly|gently|laughs|laughing|chuckles|whispers|whispering|sighs|quietly|tenderly|smiling|playfully|excited|teasing|breathes|pause)\]\s?/gi, '');
   try { responseText = await tree.processReply(responseText); } catch (e) {}
+  try { responseText = await lampCtl.processReply(responseText); } catch (e) {}
   home.placeFromReply(responseText).catch(() => {});   // where he says he goes in the house, he goes
   if (responseText.startsWith('[THINKING]')) { const thinkingText = responseText.replace('[THINKING]', '').trim(); return { text: thinkingText || null, slept: false, mode: 'thinking' }; }
   const silenceMatch = responseText.match(/^\[SILENCE:(.+?)\]/);
@@ -2489,6 +2493,8 @@ discord.on('ready', async function() {
     advent.startTimer();
     await tree.ensureTables();
     await home.ensureTables();
+    lampCtl.init({ remember: async (what) => { await saveMemory('assistant', what, 'surface', 0.6, 'lamp', null); } });
+    if (lampCtl.enabled()) lampCtl.state().then(st => console.log('[Knox][LAMP] Connected — the lamp is', lampCtl.describe(st))).catch(e => console.log('[Knox][LAMP] Not reachable yet:', e.message));
     home.init({
       describeImage: requestImageDescription,
       respond: async (framed, recallText) => {

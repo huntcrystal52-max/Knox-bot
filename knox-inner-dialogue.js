@@ -1305,6 +1305,18 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         break;
       }
 
+      case 'lamp': {
+        const lampCtl = require('./knox-lamp');
+        const [what, line] = String(content || '').split('|').map(x => (x || '').trim());
+        const wish = lampCtl.parseWish(what);
+        if (!Object.keys(wish).length) return false;
+        const done = await lampCtl.apply(wish).catch(e => { console.log('[Knox][LAMP] own-time change failed:', e.message); return null; });
+        if (!done) return false;
+        await saveMemoryPg('assistant', `[Changed our lamp on my own: ${done}]${line ? ` ${line}` : ''}`, 'surface', 0.6, 'lamp', inner.emotion_named || null);
+        if (line && line.length > 3) require('./knox-telegram').sendToElira(`💡 ${line}`).catch(() => {});
+        break;
+      }
+
       case 'kitchen_make': {
         // He makes something himself. If it's for Elira, she's told it's waiting.
         const [what, forWho, line] = String(content || '').split('|').map(x => (x || '').trim());
