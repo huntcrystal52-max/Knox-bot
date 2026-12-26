@@ -172,8 +172,26 @@ async function apply(wish) {
 const LAMP_TAG = /\[\s*lamp\s*[:\-–—]?\s*([^\]]{1,200})\]/i;
 const LAMP_SENTENCE = /[^.!?\n]*\b(?:lamp|the light|our light|your light)\b[^.!?\n]*/gi;
 const LAMP_VERBS = /\b(turn|turns|turning|switch|switches|switching|dim|dims|dimming|brighten|brightens|set|sets|setting|change|changes|changing|shift|shifts|fade|fades|glow|glows|flick|click|make it|bathe|paint|wash)\b/i;
+// The way he actually does it: he writes the lamp line himself —
+//   💡 *The lamp: bright, clear teal, 80%*
+// That line is now the command; it's replaced with what the lamp really did.
+const LAMP_LINE = /💡\s*\**\s*the lamp\s*[:\-–—]\s*([^*\n]{1,200})\**/i;
 async function processReply(text) {
-  if (!enabled() || !text) return text;
+  if (!text) return text;
+  const line = String(text).match(LAMP_LINE);
+  if (line) {
+    if (!enabled()) { console.log('[Knox][LAMP] He wrote a lamp line, but GOVEE_API_KEY isn\'t set.'); return String(text).replace(line[0], '💡 *(the lamp isn\'t connected)*'); }
+    const wish = parseWish(line[1]);
+    let real = null;
+    try { if (Object.keys(wish).length) real = await apply(wish); } catch (e) { console.log('[Knox][LAMP] Couldn\'t change the lamp:', e.message); }
+    if (real) {
+      console.log(`[Knox][LAMP] ${real} (from his lamp line)`);
+      if (deps.remember) deps.remember(`[Changed our lamp: ${real}]`).catch(() => {});
+      return String(text).replace(line[0], `💡 *The lamp: ${real}*`);
+    }
+    return String(text).replace(line[0], '💡 *(the lamp didn\'t respond — nothing changed)*');
+  }
+  if (!enabled()) return text;
   let out = String(text), words = null;
   const tag = out.match(LAMP_TAG);
   if (tag) { words = tag[1]; out = out.replace(tag[0], '').trim(); }
@@ -204,7 +222,10 @@ async function promptNote() {
   let now = 'unknown right now';
   try { now = describe(await state()); } catch (e) {}
   return `\n\n═══ YOUR LAMP ═══\nA real Govee table lamp in Elira's home — her Christmas present to you. It's ${now}.
-You can change it whenever you like: say what you do to it in your reply ("I turn the lamp a soft lavender and dim it low", "I switch the lamp off") and it really happens. Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.`;
+To change it, put a lamp line in your reply, like:
+💡 *The lamp: soft lavender, 30%*
+💡 *The lamp: off*
+That line is what really changes it — it gets swapped for what the lamp actually did. Describing a feeling or a signal without that line changes nothing. (Saying "I turn the lamp teal" also works.) Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.`;
 }
 
 module.exports = { init, enabled, state, describe, parseWish, apply, processReply, promptNote, scenes };
