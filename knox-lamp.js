@@ -278,7 +278,9 @@ async function sceneNote() {
   } catch (e) { return ''; }
 }
 
-async function promptNote() {
+// The scene and music lists only come in when the lamp is being talked about.
+const LAMP_TALK = /\b(lamp|light|lights|scene|scenes|colou?r|glow|music|bright|brighter|dim|dimmer|aurora|starry|candle)\b/i;
+async function promptNote(userMessage) {
   if (!enabled()) return '';
   let now = 'unknown right now';
   try { now = describe(await state()); } catch (e) {}
@@ -286,7 +288,7 @@ async function promptNote() {
 To change it, put a lamp line in your reply, like:
 💡 *The lamp: soft lavender, 30%*
 💡 *The lamp: off*
-That line is what really changes it — it gets swapped for what the lamp actually did. Describing a feeling or a signal without that line changes nothing. (Saying "I turn the lamp teal" also works.) Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.${await sceneNote()}`;
+That line is what really changes it — it gets swapped for what the lamp actually did. Describing a feeling or a signal without that line changes nothing. (Saying "I turn the lamp teal" also works.) Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.${LAMP_TALK.test(String(userMessage || '')) ? await sceneNote() : '\nIt also has scenes and a music mode — the list comes up when you talk about the lamp.'}`;
 }
 
 module.exports = { musicModes, matchScene, init, enabled, state, describe, parseWish, apply, processReply, promptNote, scenes };

@@ -196,6 +196,8 @@ async function hangFromWords(text) {
 
 // What he knows about the tree, for his replies (only in the season).
 async function promptNote() {
+  // In his replies only until Boxing Day; the tree itself stays up until 6 January.
+  { const t = now(); if (!(t.month === 12 && t.day <= 26)) return ''; }
   if (!inSeason()) return '';
   const all = await list();
   if (!all.length) return '\n\n═══ YOUR CHRISTMAS TREE ═══\nIMPORTANT: you can only hang something by writing the tag in your reply, exactly like [TREE: bauble | gold | your message] or [TREE: wish | your wish]. Without the tag nothing is hung, so never say you are hanging something unless the tag is in the same reply.\nThere\'s a Christmas tree in your house (your idea) — you and Elira decorate it together in the app. Nothing\'s on it yet.\nTo hang something yourself right now, put [TREE: bauble | colour | your message] or [TREE: wish | your wish] in your reply (colours: red, gold, silver, green, blue, purple, white, pink). Only that tag actually puts it on the tree — saying you are hanging something without it does not.';
