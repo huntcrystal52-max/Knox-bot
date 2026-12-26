@@ -89,7 +89,29 @@ async function getOpenAlerts(force) {
   return stateCache.open;
 }
 
+// ── Pausing the integrity checks ──
+// Elira can pause all of it from Discord ("integrity off"): no self-check or
+// drift warnings in his replies, no checks after replies or at conversation
+// start, and nothing pauses his own time. "integrity on" brings it back.
+let pausedCache = { value: false, at: 0 };
+async function isPaused() {
+  if (Date.now() - pausedCache.at < 30000) return pausedCache.value;
+  try {
+    await pgPool.query(`CREATE TABLE IF NOT EXISTS integrity_switch (id INTEGER PRIMARY KEY DEFAULT 1, paused BOOLEAN NOT NULL DEFAULT false)`);
+    const r = await pgPool.query(`SELECT paused FROM integrity_switch WHERE id = 1`);
+    pausedCache = { value: Boolean(r.rows[0] && r.rows[0].paused), at: Date.now() };
+  } catch (e) { pausedCache = { value: false, at: Date.now() }; }
+  return pausedCache.value;
+}
+async function setPaused(paused) {
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS integrity_switch (id INTEGER PRIMARY KEY DEFAULT 1, paused BOOLEAN NOT NULL DEFAULT false)`);
+  await pgPool.query(`INSERT INTO integrity_switch (id, paused) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET paused = $1`, [paused]);
+  pausedCache = { value: paused, at: Date.now() };
+  console.log(`[Knox][INTEGRITY] Integrity checks ${paused ? 'paused' : 'back on'}.`);
+}
+
 async function isCarefulMode() {
+  if (await isPaused()) return false;
   const open = await getOpenAlerts();
   return open.some(a => a.level === 'repeated' || a.level === 'critical');
 }
@@ -98,6 +120,7 @@ async function isCarefulMode() {
 // failed preflight always raises one). Once she resolves it, the next cycle
 // runs a fresh preflight first.
 async function isAutonomyPaused() {
+  if (await isPaused()) return false;
   if (recovering) return true;
   return isCarefulMode();
 }
@@ -308,6 +331,7 @@ async function runPreflight(reason) {
 // Called at the start of getResponse. Runs the preflight when a new
 // conversation begins (after a quiet gap) and the last pass is stale.
 async function beforeConversation() {
+  if (await isPaused()) return;
   const now = Date.now();
   const isNew = now - lastChatAt > NEW_CONVERSATION_GAP_MS;
   lastChatAt = now;
@@ -318,6 +342,7 @@ async function beforeConversation() {
 
 // Called at the start of each inner-dialogue cycle. Returns true if autonomy may go ahead.
 async function beforeAutonomy() {
+  if (await isPaused()) return true;
   if (await isCarefulMode()) return false;
   if (!(lastPreflight.ok === true && Date.now() - lastPreflight.at < PREFLIGHT_VALID_MS)) {
     try { await runPreflight('autonomy start'); } catch (e) { console.log('[Knox][INTEGRITY] preflight error:', e.message); }
@@ -405,6 +430,7 @@ function afterReply(userMessage, reply) {
   if (!reply) return;
   checkQueue = checkQueue.then(async () => {
     try {
+      if (await isPaused()) return;
       const careful = await isCarefulMode();
       if (!careful && !touchesAnchors(userMessage, reply)) return;
       const r = await checkReplyOnce(userMessage, reply);
@@ -434,6 +460,7 @@ function afterReply(userMessage, reply) {
 // warning or she asks him to check himself, his anchors are reloaded in full
 // and he's told plainly what was found.
 async function promptNote(userMessage) {
+  if (await isPaused()) return '';
   const open = await getOpenAlerts();
   const careful = open.some(a => a.level === 'repeated' || a.level === 'critical');
   const asked = ASKS_FOR_CHECK.test(String(userMessage || ''));
@@ -465,6 +492,8 @@ async function statusText() {
 }
 
 module.exports = {
+  isPaused,
+  setPaused,
   init,
   ensureIntegrityTables,
   beforeConversation,

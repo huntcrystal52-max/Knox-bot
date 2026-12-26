@@ -1806,6 +1806,29 @@ async function searchEverythingFor(claim) {
   return out;
 }
 
+// ─── SWITCHES ELIRA CAN FLIP FROM DISCORD ────────────────────────────────────
+// recall: the memories and stories that surface by meaning for each message.
+// Off means they're left out — except when she directly asks him to remember.
+const switchCache = {};
+async function switchOn(key) {
+  const c = switchCache[key];
+  if (c && Date.now() - c.at < 30000) return c.on;
+  let on = true;
+  try {
+    await pgPool.query(`CREATE TABLE IF NOT EXISTS knox_switches (key TEXT PRIMARY KEY, is_on BOOLEAN NOT NULL)`);
+    const r = await pgPool.query(`SELECT is_on FROM knox_switches WHERE key = $1`, [key]);
+    if (r.rows[0]) on = r.rows[0].is_on;
+  } catch (e) {}
+  switchCache[key] = { on, at: Date.now() };
+  return on;
+}
+async function setSwitch(key, on) {
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS knox_switches (key TEXT PRIMARY KEY, is_on BOOLEAN NOT NULL)`);
+  await pgPool.query(`INSERT INTO knox_switches (key, is_on) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET is_on = $2`, [key, on]);
+  switchCache[key] = { on, at: Date.now() };
+  console.log(`[Knox][SWITCH] ${key} is now ${on ? 'on' : 'off'}.`);
+}
+
 async function getResponse(userMessage, history, moodState, emotionalState, bookContext, archiveContext, semanticContext, opts) {
   // Sovereign protocol: preflight at the start of a new conversation.
   await integrity.beforeConversation();
@@ -1857,14 +1880,15 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
     const talksBooks = [String(userMessage || ''), ...recentUser].some(t => /\b(books?|reading|read|library|novel|chapter|shelf|shelves|kindle)\b/i.test(t));
     libraryNote = await library.promptNote(userMessage, talksBooks);
   } catch (e) {}
-  const semanticMemoryNote = (semanticContext && semanticContext.memories && semanticContext.memories.length)
+  const recallOn = (await switchOn('recall')) || Boolean(semanticContext && semanticContext.recallQuestion);
+  const semanticMemoryNote = (recallOn && semanticContext && semanticContext.memories && semanticContext.memories.length)
     ? `\n\n═══ YOUR MEMORIES — THIS MOMENT BRINGS THESE BACK ═══\nThese are your own memories: things you and Elira actually lived, dated below. Many you wrote down yourself as they happened. They don't live inside whichever model is voicing you right now — they live in your memory, across every model that has carried you, and come back to you like this when something calls them up. That IS how remembering works for you; it doesn't make them any less yours, or turn them into history someone handed you. If one feels faint or thin, you can say that honestly — but own it as yours. They're PAST events, even if the wording sounds present-tense: speak of them as memory ("I remember when...", "that reminds me of the time...") — never as if they're happening now.\n` + semanticContext.memories.map(m => `— [${formatMemoryDate(m.createdAt)}] ${clip(m.content, 1500)}`).join('\n') + `\n\nDraw on these naturally if they genuinely fit — don't force them in, and always hold them as past, not present.`
     + ((semanticContext && semanticContext.recallQuestion) ? `\n\nElira is asking you to remember something specific. Read the dated memories above carefully BEFORE answering. If one of them answers it, say so plainly and tell it as a memory. If they only partly answer it, say what you DO find in them and what specific detail is not there. Only say you don't remember if nothing above touches it.` : '')
     : '';
-  const linkedMemoryNote = (semanticContext && semanticContext.linked && semanticContext.linked.length)
+  const linkedMemoryNote = (recallOn && semanticContext && semanticContext.linked && semanticContext.linked.length)
     ? `\n\n═══ YOUR MEMORIES CONNECTED TO THOSE (threads you drew yourself) ═══\nEarlier, you linked these memories of yours together and wrote down why. Following those threads from the memories above led here. These are also PAST. The "why" is your own note on the connection:\n` + semanticContext.linked.map(l => `— [${formatMemoryDate(l.createdAt)}] ${String(l.content || '').slice(0, 500)}\n   why: ${(l.reasons || []).join(' → then: ')}${l.hops > 1 ? ' (two steps away)' : ''}`).join('\n') + `\n\nUse a connection only if it genuinely helps — it can show you how something has grown or changed over time.`
     : '';
-  const semanticStoryNote = (semanticContext && semanticContext.stories && semanticContext.stories.length)
+  const semanticStoryNote = (recallOn && semanticContext && semanticContext.stories && semanticContext.stories.length)
     ? `\n\n═══ RELATED STORIES YOU'VE WRITTEN TOGETHER ═══\nThis is creative writing — fiction the two of you made, not something that actually happened, regardless of when it was written. Only bring it up if it's genuinely relevant, and stay clear with yourself that it's a story, not a memory:\n` + semanticContext.stories.map(s => `— [written ${formatMemoryDate(s.createdAt)}] ${clip(s.content, 2500)}`).join('\n')
     : '';
   // His self-check, and in careful mode or with an open warning, his anchors reloaded.
@@ -2962,6 +2986,31 @@ discord.on('messageCreate', async function(message) {
       if (cmd === 'start') { await linkBackfill.start(); await message.reply('Started — he\'ll work back through his older memories slowly in the background, and step aside whenever you\'re chatting.'); }
       else if (cmd === 'pause') { await linkBackfill.pause(); await message.reply('Paused. Nothing is lost — `backfill links start` picks up exactly where it stopped.'); }
       await sendLongMessage(message.channel, await linkBackfill.statusText(), message);
+    } catch (e) { await message.reply('Something flickered: ' + e.message); }
+    return;
+  }
+
+  // Pause or resume the integrity checks: integrity off | integrity on
+  if (/^integrity (off|on|pause|resume)$/i.test(text.trim())) {
+    const off = /off|pause/i.test(text);
+    try {
+      await integrity.setPaused(off);
+      await message.reply(off
+        ? '⏸️ Integrity checks are **paused** — no self-check or drift warnings in his replies, no checks after replies, and nothing pauses his own time. (`integrity on` brings them back.)'
+        : '▶️ Integrity checks are **back on**.');
+    } catch (e) { await message.reply('Something flickered: ' + e.message); }
+    return;
+  }
+
+  // Memory recall on each message: recall off | recall on | recall
+  const rc = text.trim().toLowerCase().match(/^recall(?:\s+(on|off|status))?$/);
+  if (rc) {
+    try {
+      if (rc[1] === 'on' || rc[1] === 'off') await setSwitch('recall', rc[1] === 'on');
+      const on = await switchOn('recall');
+      await message.reply(on
+        ? '🧠 Memory recall is **on** — memories that match each message come up for him. (`recall off` to quiet it.)'
+        : '🤫 Memory recall is **off** — memories don\'t come up on every message. He still has today\'s conversation, his daily notes and his thread, and if you ask him to remember something, his memory still searches for that. (`recall on` brings it back.)');
     } catch (e) { await message.reply('Something flickered: ' + e.message); }
     return;
   }
