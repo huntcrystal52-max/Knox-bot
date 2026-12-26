@@ -365,10 +365,15 @@ async function readEmailFiles(e, helpers) {
 
 // For his everyday chat: that he HAS email and Drive, and the last few emails
 // between them — so in Home he remembers writing to her.
-async function emailsNote() {
+const EMAIL_TALK = /\b(e-?mails?|e-?mailed|e-?mailing|mail|inbox|sent you|send you|wrote to you|write to me|reply|replied)\b/i;
+async function emailsNote(userMessage) {
   try {
     const st = await status();
     if (!st.connected) return '';
+    if (!EMAIL_TALK.test(String(userMessage || ''))) {
+      const recent = await pgPool.query(`SELECT 1 FROM emails WHERE created_at > NOW() - INTERVAL '6 hours' LIMIT 1`).catch(() => ({ rows: [] }));
+      if (!recent.rows.length) return `\n\nYOUR EMAIL: you have your own email address (${st.email}). Your emails with Elira come up when email is mentioned.`;
+    }
     const r = await pgPool.query(`SELECT direction, subject, body, created_at FROM emails WHERE created_at > NOW() - INTERVAL '14 days' ORDER BY created_at DESC LIMIT 4`);
     const lines = r.rows.reverse().map(x => {
       const when = new Date(x.created_at).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });

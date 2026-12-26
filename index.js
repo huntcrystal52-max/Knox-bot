@@ -1900,11 +1900,11 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   try { if (opts && opts.precheck) reachNote += await reach.retirementNote(); } catch (e) {}
   // The gift list: his private ideas for her, and her wishlist.
   let giftNote = '';
-  try { giftNote = await gifts.promptNote(); } catch (e) {}
+  try { giftNote = await gifts.promptNote(userMessage); } catch (e) {}
   // A Drive file she's talking about.
   let driveNote = '';
   try { driveNote = await google.promptNote(userMessage); } catch (e) {}
-  try { driveNote = (await google.emailsNote()) + driveNote; } catch (e) {}
+  try { driveNote = (await google.emailsNote(userMessage)) + driveNote; } catch (e) {}
   // Voice notes (app only): she spoke to him, or he may choose to speak.
   let voiceNote = '';
   try { voiceNote = await voice.promptNote(opts && opts.voice); } catch (e) {}
@@ -1925,7 +1925,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   let homeNote = '';
   try { homeNote = await home.promptNote(); } catch (e) {}
   let lampNote = '';
-  try { lampNote = await lampCtl.promptNote(); } catch (e) {}
+  try { lampNote = await lampCtl.promptNote(userMessage); } catch (e) {}
   // TikTok / Instagram / X / Facebook links: he watches them too.
   let videoNote = '';
   try {

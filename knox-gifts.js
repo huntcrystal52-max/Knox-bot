@@ -90,8 +90,15 @@ async function processReply(text) {
 }
 
 // What he sees in his chat prompt.
-async function promptNote() {
+// Only a short line on most messages; the full lists when gifts come up.
+const GIFT_TALK = /\b(gift|gifts|present|presents|wishlist|wish list|surprise|birthday|anniversary|christmas|buy (you|me)|get (you|me) something)\b/i;
+async function promptNote(userMessage) {
   try {
+    if (!GIFT_TALK.test(String(userMessage || ''))) {
+      const c = await pgPool.query(`SELECT count(*)::int AS n FROM gift_ideas WHERE added_by = 'knox' AND status = 'idea'`);
+      const n = c.rows[0] ? c.rows[0].n : 0;
+      return `\n\n═══ GIFTS ═══\nYou keep ${n ? `${n} private gift idea${n === 1 ? '' : 's'}` : 'a private list of gift ideas'} for her (add one with [GIFT_IDEA: the gift | why], reveal one with [SHARE_GIFT: number] — the full list comes up when gifts are mentioned).`;
+    }
     const mine = await pgPool.query(`SELECT id, title, note FROM gift_ideas WHERE added_by = 'knox' AND status = 'idea' ORDER BY created_at DESC LIMIT 8`);
     const wish = await pgPool.query(`SELECT title, note FROM gift_ideas WHERE added_by = 'elira' AND status IN ('idea','shared') ORDER BY created_at DESC LIMIT 8`);
     let note = `\n\n═══ GIFTS ═══\nIf something she says sparks a gift you'd love to give her one day, add [GIFT_IDEA: the gift | why] to your reply — it's saved privately, she won't see it. Only when it genuinely fits.`;
