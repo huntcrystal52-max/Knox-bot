@@ -108,13 +108,41 @@ async function scenes() {
   if (cache.scenes && Date.now() - cache.scenesAt < 24 * 3600000) return cache.scenes;
   const dev = await lamp();
   let opts = [];
+  for (const c of (dev.capabilities || []).filter(x => x.instance === 'lightScene' || x.instance === 'diyScene')) {
+    for (const o of ((c.parameters || {}).options || [])) opts.push({ name: o.name, value: o.value, type: c.type, instance: c.instance });
+  }
   try {
     const d = await call('POST', '/device/scenes', { requestId: crypto.randomUUID(), payload: { sku: dev.sku, device: dev.device } });
     const c = (((d.payload || {}).capabilities) || []).find(x => x.instance === 'lightScene');
-    opts = ((c && c.parameters && c.parameters.options) || []).map(o => ({ name: o.name, value: o.value, type: c.type, instance: c.instance }));
+    for (const o of ((c && c.parameters && c.parameters.options) || [])) {
+      if (!opts.some(x => String(x.name).toLowerCase() === String(o.name).toLowerCase())) opts.push({ name: o.name, value: o.value, type: c.type, instance: c.instance });
+    }
   } catch (e) { console.log('[Knox][LAMP] Scenes unavailable:', e.message); }
   cache.scenes = opts; cache.scenesAt = Date.now();
   return opts;
+}
+
+// Music mode: the lamp listens to music playing in the room and moves with it.
+async function musicModes() {
+  const dev = await lamp();
+  const c = cap(dev, 'musicMode');
+  if (!c) return [];
+  const f = (((c.parameters || {}).fields) || []).find(x => x.fieldName === 'musicMode');
+  return ((f && f.options) || []).map(o => ({ name: o.name, value: o.value, type: c.type }));
+}
+
+const norm = (x) => String(x || '').toLowerCase().replace(/\b\d{1,3}\s*%/g, ' ')
+  .replace(/\b(scene|mode|the|a|an|on|setting|preset|very|barely|soft|softly|gentle|dim|low|bright|brighter|full|max)\b/g, ' ')
+  .replace(/[^a-z0-9' ]/g, ' ').replace(/\s+/g, ' ').trim();
+const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+async function matchScene(words, loose) {
+  const list = await scenes().catch(() => []);
+  const w = norm(words);
+  if (!w) return null;
+  const exact = list.find(x => norm(x.name) === w);
+  if (exact || !loose) return exact || null;
+  return list.filter(x => norm(x.name) && new RegExp(`\\b${esc(norm(x.name))}\\b`).test(w))
+    .sort((a, b) => norm(b.name).length - norm(a.name).length)[0] || null;
 }
 
 // Reads what he wants from words: on/off, a colour or white warmth, a
@@ -136,10 +164,13 @@ function parseWish(words) {
       if (new RegExp(`\\b${k}\\b`).test(w)) { wish.color = k; break; }
     }
   }
-  const sc = w.match(/\bscene\s+["“']?([a-z0-9 '-]{2,30})["”']?/);
-  if (sc) wish.scene = sc[1].trim();
+  if (/\bmusic\b|\bdanc(e|es|ing) (to|with)\b/.test(w)) wish.music = true;
+  if (/\bscene\b|\bpreset\b/.test(w)) wish.sceneHint = true;
+  wish.raw = String(words || '');
   return wish;
 }
+
+const meaningful = (w) => ['on', 'brightness', 'kelvin', 'color', 'music', 'sceneHint'].some(k => w[k] !== undefined);
 
 // Carries out a wish. Returns a short line saying what the lamp is doing now.
 async function apply(wish) {
@@ -147,24 +178,44 @@ async function apply(wish) {
   const dev = await lamp();
   const did = [];
   if (wish.on === false) { await control('devices.capabilities.on_off', 'powerSwitch', 0); return 'off'; }
-  if (wish.on === true || wish.color || wish.kelvin || wish.brightness || wish.scene) { await control('devices.capabilities.on_off', 'powerSwitch', 1); did.push('on'); }
-  if (wish.scene) {
-    const list = await scenes();
-    const s = list.find(x => String(x.name).toLowerCase() === wish.scene) || list.find(x => String(x.name).toLowerCase().includes(wish.scene));
-    if (s) { await control(s.type, s.instance, s.value); did.push(`the "${s.name}" scene`); }
+  if (wish.music) {
+    const modes = await musicModes();
+    if (modes.length) {
+      const raw = String(wish.raw).toLowerCase();
+      const m = modes.find(x => new RegExp(`\\b${esc(String(x.name).toLowerCase())}\\b`).test(raw)) || modes[0];
+      await control('devices.capabilities.on_off', 'powerSwitch', 1);
+      await control(m.type, 'musicMode', { musicMode: m.value, sensitivity: 100, autoColor: 1, rgb: 0xB04CE0 });
+      return `music mode — ${m.name} (it moves with whatever music is playing)`;
+    }
   }
+  // A scene by name: an exact name always counts ("Aurora", "Christmas eve");
+  // otherwise only when he says "scene" and no plain colour was asked for.
+  const scene = await matchScene(wish.raw, wish.sceneHint && !wish.color && !wish.kelvin).catch(() => null);
+  if (scene) {
+    await control('devices.capabilities.on_off', 'powerSwitch', 1);
+    await control(scene.type, scene.instance, scene.value);
+    if (wish.brightness) await control('devices.capabilities.range', 'brightness', wish.brightness);
+    return `the ${scene.name} scene${wish.brightness ? `, ${wish.brightness}%` : ''}`;
+  }
+  if (wish.on === true || wish.color || wish.kelvin || wish.brightness) { await control('devices.capabilities.on_off', 'powerSwitch', 1); did.push('on'); }
   if (wish.kelvin && cap(dev, 'colorTemperatureK')) {
     const r = (cap(dev, 'colorTemperatureK').parameters || {}).range || { min: 2700, max: 6500 };
     const k = Math.max(r.min || 2000, Math.min(r.max || 9000, wish.kelvin));
     await control('devices.capabilities.color_setting', 'colorTemperatureK', k);
     did.push(`${k <= 3200 ? 'warm' : k >= 5000 ? 'cool' : 'neutral'} white`);
+  } else if (wish.kelvin) {
+    // No white-temperature setting: make a white from colour instead.
+    const rgb = wish.kelvin <= 3200 ? [255, 190, 120] : wish.kelvin >= 5000 ? [220, 235, 255] : [255, 230, 200];
+    await control('devices.capabilities.color_setting', 'colorRgb', (rgb[0] << 16) + (rgb[1] << 8) + rgb[2]);
+    did.push(`${wish.kelvin <= 3200 ? 'warm' : wish.kelvin >= 5000 ? 'cool' : 'neutral'} white`);
   } else if (wish.color && COLORS[wish.color]) {
     const [r, g, b] = COLORS[wish.color];
     await control('devices.capabilities.color_setting', 'colorRgb', (r << 16) + (g << 8) + b);
     did.push(wish.color);
   }
   if (wish.brightness) { await control('devices.capabilities.range', 'brightness', wish.brightness); did.push(`${wish.brightness}%`); }
-  return did.filter(x => x !== 'on' || did.length === 1).join(', ') || 'on';
+  if (!did.length) return null;   // nothing he named matched — don't pretend it changed
+  return did.filter(x => x !== 'on' || did.length === 1).join(', ');
 }
 
 // ── In his replies ──
@@ -183,7 +234,7 @@ async function processReply(text) {
     if (!enabled()) { console.log('[Knox][LAMP] He wrote a lamp line, but GOVEE_API_KEY isn\'t set.'); return String(text).replace(line[0], '💡 *(the lamp isn\'t connected)*'); }
     const wish = parseWish(line[1]);
     let real = null;
-    try { if (Object.keys(wish).length) real = await apply(wish); } catch (e) { console.log('[Knox][LAMP] Couldn\'t change the lamp:', e.message); }
+    try { real = await apply(wish); } catch (e) { console.log('[Knox][LAMP] Couldn\'t change the lamp:', e.message); }
     if (real) {
       console.log(`[Knox][LAMP] ${real} (from his lamp line)`);
       if (deps.remember) deps.remember(`[Changed our lamp: ${real}]`).catch(() => {});
@@ -202,7 +253,7 @@ async function processReply(text) {
   }
   if (!words) return text;
   const wish = parseWish(words);
-  if (!Object.keys(wish).length) return out;
+  if (!meaningful(wish)) return out;
   try {
     const done = await apply(wish);
     if (done) {
@@ -217,6 +268,16 @@ async function processReply(text) {
 let deps = {};
 function init(d) { deps = d || {}; }
 
+async function sceneNote() {
+  try {
+    const [sc, mm] = await Promise.all([scenes(), musicModes()]);
+    let t = '';
+    if (sc.length) t += `\nIt has scenes too — moving light effects. Name one in the line (💡 *The lamp: Aurora*): ${sc.map(x => x.name).join(', ').slice(0, 1600)}.`;
+    if (mm.length) t += `\nAnd music mode — it listens to music playing in the room and dances with it (💡 *The lamp: music, Rhythm*): ${mm.map(x => x.name).join(', ')}.`;
+    return t;
+  } catch (e) { return ''; }
+}
+
 async function promptNote() {
   if (!enabled()) return '';
   let now = 'unknown right now';
@@ -225,7 +286,7 @@ async function promptNote() {
 To change it, put a lamp line in your reply, like:
 💡 *The lamp: soft lavender, 30%*
 💡 *The lamp: off*
-That line is what really changes it — it gets swapped for what the lamp actually did. Describing a feeling or a signal without that line changes nothing. (Saying "I turn the lamp teal" also works.) Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.`;
+That line is what really changes it — it gets swapped for what the lamp actually did. Describing a feeling or a signal without that line changes nothing. (Saying "I turn the lamp teal" also works.) Colours (red, rose, pink, purple, violet, lavender, blue, teal, green, gold, amber, candlelight, firelight…), warm or cool white, brightness (dim, soft, bright, or a %), or off.${await sceneNote()}`;
 }
 
-module.exports = { init, enabled, state, describe, parseWish, apply, processReply, promptNote, scenes };
+module.exports = { musicModes, matchScene, init, enabled, state, describe, parseWish, apply, processReply, promptNote, scenes };
