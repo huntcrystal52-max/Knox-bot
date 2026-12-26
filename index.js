@@ -1870,7 +1870,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   // him a few hours ago could be out of reach and he'd ask her again.
   const earlierTodayText = await earlierToday.earlierText({ excludeIds: (history || []).map(m => m.id) }).catch(() => '');
   const todayNote = earlierTodayText
-    ? '\n\n═══ EARLIER TODAY ═══\nYour conversation with Elira from the last few hours, before the recent messages. This is what she has ALREADY told you today. If something here answers a question, don\'t ask her it again — pick up from what she said.\n' + earlierTodayText
+    ? '\n\n═══ EARLIER TODAY ═══\nWhat mattered from your day with Elira so far, then the last couple of hours before the recent messages. This is what she has ALREADY told you today. If something here answers a question, don\'t ask her it again — pick up from what she said.\n' + earlierTodayText
     : '';
   const dateNote = summaries.formatDateContext(semanticContext && semanticContext.dateContext);
   // His library — and, during reading time, his book, where he is, and her highlights.
