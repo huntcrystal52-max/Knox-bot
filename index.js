@@ -139,6 +139,7 @@ const workshop = require('./knox-workshop');
 const summaries = require('./knox-summaries');
 const memoryMigration = require('./knox-migration');
 const vault = require('./knox-vault');
+let lastPromptBreakdown = null; // see 'prompt size'
 
 const spotifyHttpServer = http.createServer(async (req, res) => {
   const parsed = url.parse(req.url, true);
@@ -1936,8 +1937,10 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   // ── Size guard: nothing may flood his prompt. If any part is far bigger
   // than it should be, it's trimmed and logged by name (so we can see what
   // grew), instead of the whole reply failing.
+  const partSizes = {};
   const capPart = (name, text, max) => {
     const t = String(text || '');
+    if (!name.startsWith('memory #') && t.length) partSizes[name] = (partSizes[name] || 0) + Math.min(t.length, max || PROMPT_PART_MAX[name] || 16000);
     const limit = max || PROMPT_PART_MAX[name] || 16000;
     if (t.length <= limit) return t;
     console.log(`[Knox][PROMPT] ${name} was ${t.length.toLocaleString('en-GB')} chars — trimmed to ${limit.toLocaleString('en-GB')}.`);
@@ -1969,6 +1972,18 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   msgs.push({ role: 'system', content: nowNote(lastAt) });
   msgs.push({ role: 'user', content: capPart('her message (or the framed prompt)', userMessage, 60000) });
   const totalChars = msgs.reduce((n, m) => n + String(m.content || '').length, 0);
+  // For 'prompt size': what went into this reply, part by part.
+  try {
+    const named = Object.values(partSizes).reduce((a, b) => a + b, 0) - (partSizes['her message (or the framed prompt)'] || 0);
+    lastPromptBreakdown = {
+      at: new Date(), total: totalChars, constitution: SYSTEM_PROMPT.length,
+      fixed: fullPrompt.length - SYSTEM_PROMPT.length - named,
+      parts: Object.fromEntries(Object.entries(partSizes).filter(([k]) => k !== 'her message (or the framed prompt)')),
+      historyCount: history.length,
+      historyChars: msgs.slice(1, -2).reduce((n, m) => n + String(m.content || '').length, 0),
+      message: String(userMessage || '').length,
+    };
+  } catch (e) {}
   if (totalChars > 150000) console.log(`[Knox][PROMPT] Very large prompt: ${totalChars.toLocaleString('en-GB')} chars (system ${fullPrompt.length.toLocaleString('en-GB')}, ${history.length} history messages).`);
   const res = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.CHAT_MODEL || process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: msgs, tools: knoxTools }) });
   const data = await res.json();
@@ -2663,6 +2678,23 @@ discord.on('messageCreate', async function(message) {
       }).join('\n\n───\n\n');
       await sendLongMessage(message.channel, `📖 **Knox's Recent Episodes**\n\n${formatted}`, message);
     } catch (e) { await message.reply('Something flickered fetching the episodes.'); }
+    return;
+  }
+
+  if (text.toLowerCase() === 'prompt size') {
+    const b = lastPromptBreakdown;
+    if (!b) { await message.reply('No reply since the last restart yet — talk to him once, then ask again.'); return; }
+    const NAMES = { soulKit: 'Soul Kit', factsText: 'Pinned truths', todayNote: 'Earlier today (summary + last 2 hours)', summariesNote: 'Daily notes', continuityNote: 'His thread (continuity)', homeNote: 'The house', vaultNote: 'Vault notes', lampNote: 'Lamp', giftNote: 'Gifts', driveNote: 'Drive / email', youtubeNote: 'YouTube', videoNote: 'Video', voiceNote: 'Voice', bookNote: 'Book', libraryNote: 'Library', archiveNote: 'Archive search', semanticMemoryNote: 'Memory recall', linkedMemoryNote: 'Linked memories', semanticStoryNote: 'Memory stories', reachNote: 'Reach', integrityNote: 'Integrity', treeNote: 'Tree', adventNote: 'Advent', dateNote: 'Dates' };
+    const k = (n) => (n / 1000).toFixed(1) + 'k';
+    const rows = [
+      ['Constitution (knox.js)', b.constitution],
+      ['Always-there text (time, mood, response modes, sleep/weather notes)', b.fixed],
+      ...Object.entries(b.parts).map(([n, v]) => [NAMES[n] || n, v]),
+      [`Recent conversation (${b.historyCount} messages)`, b.historyChars],
+      ['Her message', b.message],
+    ].filter(r => r[1] > 0).sort((x, y) => y[1] - x[1]);
+    const lines = rows.map(([n, v]) => `${k(v).padStart(6)}  ${Math.round(v * 100 / b.total).toString().padStart(2)}%  ${n}`);
+    await message.reply(`📏 **What went into his last reply** (${b.at.toLocaleTimeString('en-GB', { timeZone: process.env.TIMEZONE || 'Europe/London' })}): ${k(b.total)} characters, about ${Math.round(b.total / 4 / 1000)}k tokens\n\`\`\`\n${lines.join('\n')}\n\`\`\``);
     return;
   }
 
