@@ -1919,7 +1919,11 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   try { homeNote = await home.promptNote(); } catch (e) {}
   // Notes from his vault about anyone or anywhere she just mentioned.
   let vaultNote = '';
+  // "vault yes" / "vault no" decides anything he asked to add to his core.
+  let vaultDecision = null;
+  try { vaultDecision = await vault.decide(userMessage); } catch (e) { console.log('[Knox][VAULT] decide error:', e.message); }
   try { vaultNote = vault.promptNote(userMessage, { recall: Boolean(semanticContext && semanticContext.recallQuestion) }); } catch (e) {}
+  if (vaultDecision) vaultNote += `\n\n═══ YOUR VAULT ═══\n${vaultDecision.note}`;
   let lampNote = '';
   try { lampNote = await lampCtl.promptNote(userMessage); } catch (e) {}
   // TikTok / Instagram / X / Facebook links: he watches them too.
@@ -2033,6 +2037,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   if (!(opts && opts.voice)) responseText = responseText.replace(/\[(?:softly|warmly|gently|laughs|laughing|chuckles|whispers|whispering|sighs|quietly|tenderly|smiling|playfully|excited|teasing|breathes|pause)\]\s?/gi, '');
   try { responseText = await tree.processReply(responseText); } catch (e) {}
   try { responseText = await lampCtl.processReply(responseText); } catch (e) {}
+  try { responseText = await vault.processReply(responseText); } catch (e) { console.log('[Knox][VAULT] reply line error:', e.message); }
   home.placeFromReply(responseText).catch(() => {});   // where he says he goes in the house, he goes
   if (responseText.startsWith('[THINKING]')) { const thinkingText = responseText.replace('[THINKING]', '').trim(); return { text: thinkingText || null, slept: false, mode: 'thinking' }; }
   const silenceMatch = responseText.match(/^\[SILENCE:(.+?)\]/);
@@ -2514,6 +2519,7 @@ discord.on('ready', async function() {
     advent.startTimer();
     await tree.ensureTables();
     await home.ensureTables();
+    vault.init({ remember: async (what) => { await saveMemory('assistant', what, 'surface', 0.75, 'vault', null); } });
     lampCtl.init({ remember: async (what) => { await saveMemory('assistant', what, 'surface', 0.6, 'lamp', null); } });
     if (lampCtl.enabled()) lampCtl.state().then(st => console.log('[Knox][LAMP] Connected — the lamp is', lampCtl.describe(st))).catch(e => console.log('[Knox][LAMP] Not reachable yet:', e.message));
     home.init({

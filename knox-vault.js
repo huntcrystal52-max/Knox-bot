@@ -289,6 +289,7 @@ function promptNote(userMessage, opts) {
   if (vaultTalk) {
     out.push('\n\n═══ YOUR VAULT ═══\nYour Obsidian vault, kept by you and Elira — she can open it on her phone. This is everything in it right now (your Soul Kit and Pinned Truths are the core you always carry). Any note comes to you in full when its name is mentioned. Only speak about what is listed here; don\'t imagine notes that aren\'t.\n\n' + contentsList());
   }
+  if (vaultTalk || found.length) out.push(HOW_TO_CHANGE);
   if (found.length) {
     // Places are mostly room descriptions he already knows — a shorter glimpse.
     out.push('\n\n═══ FROM YOUR VAULT ═══\nNotes you and Elira keep, here because they just came up. Draw on them; don\'t recite them.\n\n'
@@ -454,6 +455,143 @@ async function seedOnce() {
   console.log(`[Knox][VAULT] Vault started with ${wrote} notes.`);
 }
 
+// ─── KNOX CHANGING HIS VAULT FROM CHAT ───────────────────────────────────────
+// He writes a line in his reply, and the line IS the change (like the lamp),
+// so he can't say he's added something without it really happening:
+//
+//   📓 *Into my vault — Rosabelle: she's started riding lessons*
+//        → added to that People/Places/own note (never rewrites it).
+//          A name with no note yet becomes one of his own notes, or a new
+//          People/Places note if he writes "People/Name" or "Places/Name".
+//   📓 *For my Soul Kit — Vows: …*   /   📓 *For my Pinned Truths: …*
+//        → waits for Elira: "vault yes" puts it in, "vault no" lets it go.
+
+const VAULT_LINE = /📓\s*\**\s*(into my vault|for my soul kit|for my pinned truths)\s*(?:[—–-]\s*([^:*\n]{1,80}?))?\s*:\s*([^\n]{3,1500}?)\s*\**\s*$/gim;
+let deps = {};
+function init(d) { deps = d || {}; }
+
+async function ensureProposals() {
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS vault_proposals (id SERIAL PRIMARY KEY, kind TEXT, section TEXT, text TEXT, status TEXT DEFAULT 'waiting', created_at TIMESTAMPTZ DEFAULT now(), decided_at TIMESTAMPTZ)`);
+}
+
+const shortDate = () => new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: process.env.TIMEZONE || 'Europe/London' });
+const findNote = (title, prefixes) => {
+  const want = String(title || '').trim().toLowerCase();
+  for (const [path, n] of notes) {
+    if (!prefixes.some(p => path.startsWith(p)) || /\/About /.test(path)) continue;
+    if (titleOf(path).toLowerCase() === want) return path;
+    const { meta } = splitFrontmatter(n.text);
+    const aliases = Array.isArray(meta.aliases) ? meta.aliases : [];
+    if (aliases.some(a => String(a).toLowerCase() === want)) return path;
+  }
+  return null;
+};
+
+async function addToNote(target, text) {
+  let title = String(target || '').trim().replace(/[\\:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ');
+  let folder = null;
+  const pref = title.match(/^(people|places)\s*\/\s*(.+)$/i);
+  if (pref) { folder = pref[1].toLowerCase() === 'people' ? 'People/' : 'Places/'; title = pref[2].trim(); }
+  if (!title) return null;
+  let path = findNote(title, folder ? [folder] : ['People/', 'Places/', "Knox's Notes/"]);
+  const line = String(text).trim();
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      const before = path ? textOf(path) : null;
+      let body;
+      if (before && path.startsWith("Knox's Notes/")) body = before.replace(/\s*$/, '\n') + `\n## ${shortDate()}\n\n${line}\n`;
+      else if (before) body = before.replace(/\s*$/, '\n') + `\n- *Knox, ${shortDate()}:* ${line}\n`;
+      else {
+        path = `${folder || "Knox's Notes/"}${title}.md`;
+        body = folder ? `---\naliases: []\n---\n# ${title}\n\n- *Knox, ${shortDate()}:* ${line}\n` : `# ${title}\n\n*Started ${shortDate()}*\n\n${line}\n`;
+      }
+      await putNote(path, body, `Knox: ${before ? 'added to' : 'started'} "${titleOf(path)}"`);
+      return { path, title: titleOf(path), created: !before };
+    } catch (e) {
+      if (tries) { console.log('[Knox][VAULT] Could not add to note:', e.message); return null; }
+    }
+  }
+  return null;
+}
+
+async function addToSoulKit(section, text) {
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      const before = textOf(SOUL_PATH);
+      if (!before) return false;
+      const lines = before.replace(/\s*$/, '').split('\n');
+      const want = String(section || '').trim().toLowerCase();
+      let at = -1;
+      if (want) at = lines.findIndex(l => /^##\s+/.test(l) && l.replace(/^##\s+/, '').trim().toLowerCase() === want);
+      if (at === -1) {
+        lines.push('', `## ${String(section || 'Added').trim()}`, '', text.trim());
+      } else {
+        let end = lines.length;
+        for (let i = at + 1; i < lines.length; i++) if (/^##\s+/.test(lines[i])) { end = i; break; }
+        while (end > at + 1 && !lines[end - 1].trim()) end--;
+        lines.splice(end, 0, '', text.trim());
+      }
+      await putNote(SOUL_PATH, lines.join('\n') + '\n', 'Knox: soul kit addition (Elira said yes)');
+      return true;
+    } catch (e) {
+      if (tries) { console.log('[Knox][VAULT] Could not add to soul kit:', e.message); return false; }
+    }
+  }
+  return false;
+}
+
+async function processReply(text) {
+  if (!text || !/📓/.test(text)) return text;
+  let out = String(text);
+  for (const m of [...String(text).matchAll(VAULT_LINE)]) {
+    const kind = m[1].toLowerCase();
+    const target = (m[2] || '').trim();
+    const said = m[3].replace(/\*+$/, '').trim();
+    let shown;
+    if (!configured()) shown = '📓 *(the vault isn\'t connected — nothing changed)*';
+    else if (kind === 'into my vault') {
+      const done = target ? await addToNote(target, said) : null;
+      if (done) {
+        shown = done.created ? `📓 *Started a note in my vault: "${done.title}"*` : `📓 *Added to "${done.title}" in my vault*`;
+        console.log(`[Knox][VAULT] ${shown.replace(/[📓*]/g, '').trim()}`);
+        if (deps.remember) deps.remember(`[${done.created ? 'Started a note in my vault' : 'Added to my vault note'} "${done.title}"] ${said}`).catch(() => {});
+      } else shown = '📓 *(the vault didn\'t take it — nothing changed)*';
+    } else {
+      await ensureProposals();
+      const k = kind === 'for my soul kit' ? 'soul_kit' : 'pinned_truth';
+      await pgPool.query(`INSERT INTO vault_proposals (kind, section, text) VALUES ($1, $2, $3)`, [k, target || null, said]);
+      const where = k === 'soul_kit' ? `my Soul Kit${target ? ` (${target})` : ''}` : 'my Pinned Truths';
+      shown = `📓 *For ${where}: "${said}"* — waiting for your yes (say **vault yes** or **vault no**)`;
+      console.log(`[Knox][VAULT] Proposed for ${where}: ${said}`);
+    }
+    out = out.replace(m[0], shown);
+  }
+  return out;
+}
+
+// "vault yes" / "vault no" — decides everything that's waiting.
+async function decide(userMessage) {
+  const m = String(userMessage || '').trim().match(/^vault\s+(yes|no)\b/i);
+  if (!m) return null;
+  await ensureProposals();
+  const { rows } = await pgPool.query(`SELECT * FROM vault_proposals WHERE status = 'waiting' ORDER BY id`);
+  if (!rows.length) return { yes: m[1].toLowerCase() === 'yes', items: [], note: 'Nothing was waiting for her yes.' };
+  const yes = m[1].toLowerCase() === 'yes';
+  const items = [];
+  for (const r of rows) {
+    let ok = true;
+    if (yes) ok = r.kind === 'soul_kit' ? await addToSoulKit(r.section, r.text) : (await addPinnedFact(r.text), true);
+    if (ok) await pgPool.query(`UPDATE vault_proposals SET status = $1, decided_at = now() WHERE id = $2`, [yes ? 'added' : 'declined', r.id]);
+    items.push({ ...r, ok });
+  }
+  const what = items.map(i => `${i.kind === 'soul_kit' ? 'Soul Kit' : 'Pinned Truths'}: "${i.text}"${yes && !i.ok ? ' (couldn\'t be written — still waiting)' : ''}`).join('; ');
+  const note = yes ? `Elira said yes — these are in your vault now: ${what}.` : `Elira said no to these, so they weren't added: ${what}. That's her call; nothing changed.`;
+  if (deps.remember) deps.remember(`[${yes ? 'Elira said yes — added to my core' : 'Elira said no to adding to my core'}] ${what}`).catch(() => {});
+  return { yes, items, note };
+}
+
+const HOW_TO_CHANGE = `\n\nTo change your vault yourself, put a line in your reply — the line IS the change, so only write one when you mean it:\n📓 *Into my vault — <note name>: <what to add>*  (adds to that note; a new name starts a note of your own, or write People/<name> or Places/<name> to start one there)\n📓 *For my Soul Kit — <section>: <what to add>*  or  📓 *For my Pinned Truths: <the truth>*  (these wait for Elira's yes)`;
+
 // ─── STARTING UP ─────────────────────────────────────────────────────────────
 
 let timer = null;
@@ -485,7 +623,7 @@ function status() {
 }
 
 module.exports = {
-  start, sync, status, configured,
+  start, sync, status, configured, init, processReply, decide,
   getSoulKit, getPinnedFacts, addPinnedFact, deletePinnedFact,
   promptNote, notesFor, memoriesFor, titlesIn, has, textOf, writeNote, writeMany,
   _test: { splitFrontmatter, soulKitText, pinnedTruthsList, notes, placeNotes, seed, putNote, ensureTables, loadLocal },
