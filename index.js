@@ -2673,6 +2673,7 @@ discord.on('messageCreate', async function(message) {
       const st = await require('./knox-store').movedStatus();
       const lines = [];
       lines.push(v.configured ? `📓 **Vault:** connected to ${v.repo} — ${v.notes} notes (${v.people} people, ${v.places} places, ${v.memories} memories, ${v.knoxNotes} of his own notes)` : '📓 **Vault:** not connected (VAULT_REPO / VAULT_TOKEN not set)');
+      try { const left = await require('./knox-vault-memories').backfillLeft(); if (left) lines.push(`Filling in past memories: ${left} day(s) still to look back over`); } catch (e) {}
       lines.push(`Soul kit from the vault: ${v.soulKitFromVault ? 'yes' : 'no (using the database copy)'} · Pinned truths from the vault: ${v.truthsFromVault ? 'yes' : 'no'}`);
       if (v.lastSync) lines.push(`Last synced: ${new Date(v.lastSync).toLocaleTimeString('en-GB', { timeZone: process.env.TIMEZONE || 'Europe/London' })}`);
       if (v.lastError) lines.push(`Last problem: ${v.lastError}`);
