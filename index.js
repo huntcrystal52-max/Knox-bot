@@ -1919,7 +1919,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   try { homeNote = await home.promptNote(); } catch (e) {}
   // Notes from his vault about anyone or anywhere she just mentioned.
   let vaultNote = '';
-  try { vaultNote = vault.promptNote(userMessage); } catch (e) {}
+  try { vaultNote = vault.promptNote(userMessage, { recall: Boolean(semanticContext && semanticContext.recallQuestion) }); } catch (e) {}
   let lampNote = '';
   try { lampNote = await lampCtl.promptNote(userMessage); } catch (e) {}
   // TikTok / Instagram / X / Facebook links: he watches them too.
@@ -2456,6 +2456,7 @@ discord.on('ready', async function() {
   await house.ensureFoundation();
   await workshop.ensureWorkshopTables();
   summaries.init({ systemPrompt: SYSTEM_PROMPT });
+  require('./knox-vault-memories').init({ systemPrompt: SYSTEM_PROMPT });
   await summaries.ensureSummaryTables();
   try {
     integrity.init({ systemPrompt: SYSTEM_PROMPT, discord });
@@ -2665,7 +2666,7 @@ discord.on('messageCreate', async function(message) {
       const v = vault.status();
       const st = await require('./knox-store').movedStatus();
       const lines = [];
-      lines.push(v.configured ? `📓 **Vault:** connected to ${v.repo} — ${v.notes} notes (${v.people} people, ${v.places} places)` : '📓 **Vault:** not connected (VAULT_REPO / VAULT_TOKEN not set)');
+      lines.push(v.configured ? `📓 **Vault:** connected to ${v.repo} — ${v.notes} notes (${v.people} people, ${v.places} places, ${v.memories} memories, ${v.knoxNotes} of his own notes)` : '📓 **Vault:** not connected (VAULT_REPO / VAULT_TOKEN not set)');
       lines.push(`Soul kit from the vault: ${v.soulKitFromVault ? 'yes' : 'no (using the database copy)'} · Pinned truths from the vault: ${v.truthsFromVault ? 'yes' : 'no'}`);
       if (v.lastSync) lines.push(`Last synced: ${new Date(v.lastSync).toLocaleTimeString('en-GB', { timeZone: process.env.TIMEZONE || 'Europe/London' })}`);
       if (v.lastError) lines.push(`Last problem: ${v.lastError}`);

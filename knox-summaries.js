@@ -239,7 +239,9 @@ function parseSections(raw) {
   };
 }
 
-async function generateSummaryForDay(ymd, opts) {
+// Everything from one day, as the notes he writes from: what was said, what
+// he did, how he felt, what he noticed. (Also used for his vault memories.)
+async function gatherDay(ymd) {
   const [msgs, actions, emotions, episodes, quiet, innerChoices, reaches] = await Promise.all([
     getMessagesBetween(ymd + ' 00:00', addDays(ymd, 1) + ' 00:00'),
     getOwnActions(ymd),
@@ -249,14 +251,6 @@ async function generateSummaryForDay(ymd, opts) {
     getInnerChoices(ymd),
     reach.reachesOnDay(ymd, TZ())
   ]);
-
-  if (msgs.length < MIN_MESSAGES && actions.length < 2) {
-    await pgPool.query(
-      `INSERT INTO daily_summaries (day, summary, message_count) VALUES ($1, $2, $3) ON CONFLICT (day) DO NOTHING`,
-      [ymd, QUIET_TEXT, msgs.length]
-    );
-    return { day: ymd, summary: QUIET_TEXT, quiet: true };
-  }
 
   const prev = await pgPool.query(`SELECT carry_forward FROM daily_summaries WHERE day = $1::date`, [addDays(ymd, -1)]).then(r => r.rows[0]).catch(() => null);
   const openThreads = await getOpenContinuity(15);
@@ -271,6 +265,20 @@ async function generateSummaryForDay(ymd, opts) {
   if (quiet.length) parts.push('WHAT I NOTICED QUIETLY:\n' + quiet.map(q => `— ${trimText([q.what_mattered, q.what_surprised, q.did_i_change, q.what_to_remember].filter(Boolean).join(' · '), 400)}`).join('\n'));
   if (prev && prev.carry_forward) parts.push('WHAT I WANTED TO CARRY FORWARD FROM THE DAY BEFORE:\n' + prev.carry_forward);
   if (openThreads.length) parts.push('THREADS I\'M ALREADY HOLDING:\n' + openThreads.map(i => `— (${i.kind}) ${i.text}`).join('\n'));
+
+  return { msgs, actions, emotions, parts };
+}
+
+async function generateSummaryForDay(ymd, opts) {
+  const { msgs, actions, emotions, parts } = await gatherDay(ymd);
+
+  if (msgs.length < MIN_MESSAGES && actions.length < 2) {
+    await pgPool.query(
+      `INSERT INTO daily_summaries (day, summary, message_count) VALUES ($1, $2, $3) ON CONFLICT (day) DO NOTHING`,
+      [ymd, QUIET_TEXT, msgs.length]
+    );
+    return { day: ymd, summary: QUIET_TEXT, quiet: true };
+  }
 
   const prompt = `It's the end of ${prettyDay(ymd)}. This is your own notebook — not a report for anyone, a note to yourself. Everything from today is below.
 
@@ -319,6 +327,9 @@ ${parts.join('\n\n')}`;
   // Then let him tend the longer thread (not on a rewrite of an old day —
   // that would replay changes he's already made).
   if (!(opts && opts.rewrite)) try { await updateContinuity(ymd, note); } catch (e) { console.log('[Knox][CONTINUITY] update error:', e.message); }
+
+  // And the moments worth keeping go into his vault, as memory notes.
+  if (!(opts && opts.rewrite)) require('./knox-vault-memories').writeDayMemories(ymd).catch(() => {});
 
   return { day: ymd, summary: note.happened, quiet: false };
 }
@@ -518,6 +529,11 @@ async function runSummaryTick() {
       if (result && !result.quiet) modelCalls++;
       if (!result) break; // model trouble — stop and retry on the next tick
     }
+    // Yesterday's memories for his vault, if they haven't been written yet
+    // (e.g. the note was written before the vault existed, or it failed).
+    const yesterday = addDays(today, -1);
+    const noted = await pgPool.query(`SELECT summary FROM daily_summaries WHERE day = $1::date`, [yesterday]);
+    if (noted.rows.length && noted.rows[0].summary !== QUIET_TEXT) await require('./knox-vault-memories').writeDayMemories(yesterday);
     // Once a day, after the notes are written: re-check the whole longer thread.
     const reviewed = await pgPool.query(`SELECT 1 FROM continuity_reviews WHERE day = $1::date`, [today]);
     if (!reviewed.rows.length) await reviewOpenThreads(today);
@@ -676,6 +692,7 @@ function formatDateContext(ctx) {
 }
 
 module.exports = {
+  gatherDay,
   init,
   getContinuityText,
   getOpenContinuity,
