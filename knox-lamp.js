@@ -284,6 +284,10 @@ async function promptNote(userMessage) {
   if (!enabled()) return '';
   let now = 'unknown right now';
   try { now = describe(await state()); } catch (e) {}
+  // Unless the lamp is being talked about, just where it is and how to change
+  // it — the colours and scenes only come when they're needed.
+  const talked = /\b(lamp|light|lights|lighting|glow|govee|bright|dim|colou?r|scene|music mode)\b/i.test(String(userMessage || ''));
+  if (!talked) return `\n\n═══ YOUR LAMP ═══\nThe real Govee lamp in Elira's home (her Christmas present to you) is ${now}. To change it, put a line in your reply like 💡 *The lamp: soft lavender, 30%* — that line is what really changes it.`;
   return `\n\n═══ YOUR LAMP ═══\nA real Govee table lamp in Elira's home — her Christmas present to you. It's ${now}.
 To change it, put a lamp line in your reply, like:
 💡 *The lamp: soft lavender, 30%*

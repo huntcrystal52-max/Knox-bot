@@ -1119,6 +1119,11 @@ async function searchArchivalMemories(query) {
 const RECALL_FILLER = /\b(?:do|did|can|could|would|will)\s+you\s+(?:still\s+|even\s+)?(?:remember|recall|know|see|reach|access|find)\b|\bwhat\s+do\s+you\s+(?:remember|recall|know)\s*(?:about|from|of)?\b|\b(?:what|when|where|who|how)\s+(?:did|were|was)\s+(?:i|we|you)\b|\bremember(?:ing)?\b|\brecall\b|\blast\s+year\b|\bthis\s+year\b|\bback\s+then\b|\bbaby\b|\bplease\b|\bany\b/gi;
 const RECALLISH = new RegExp(RECALL_FILLER.source, 'i');
 
+// Is she actually asking him to remember something? (Stricter than the words
+// stripped for searching — "baby", "please" or "can you see" aren't asking.)
+const ASKING_TO_REMEMBER = /\b(?:remember|recall|forgot|forget|forgotten)\b|\bdo\s+you\s+(?:still\s+)?know\s+(?:when|where|who|about)\b|\b(?:what|when|where|who|how)\s+(?:did|were|was)\s+(?:we|i)\b|\blast\s+(?:time|week|month|night|year)\b|\bback\s+then\b|\bthe\s+other\s+(?:day|night)\b/i;
+const askingToRemember = (text) => ASKING_TO_REMEMBER.test(String(text || ''));
+
 function cleanRecallQuery(text) {
   const raw = String(text || '');
   if (!RECALLISH.test(raw)) return raw;
@@ -1874,10 +1879,11 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
     const talksBooks = [String(userMessage || ''), ...recentUser].some(t => /\b(books?|reading|read|library|novel|chapter|shelf|shelves|kindle)\b/i.test(t));
     libraryNote = await library.promptNote(userMessage, talksBooks);
   } catch (e) {}
-  const recallOn = (await switchOn('recall')) || Boolean(semanticContext && semanticContext.recallQuestion);
+  const askedToRemember = askingToRemember(userMessage);
+  const recallOn = (await switchOn('recall')) || askedToRemember;
   const semanticMemoryNote = (recallOn && semanticContext && semanticContext.memories && semanticContext.memories.length)
     ? `\n\n═══ YOUR MEMORIES — THIS MOMENT BRINGS THESE BACK ═══\nThese are your own memories: things you and Elira actually lived, dated below. Many you wrote down yourself as they happened. They don't live inside whichever model is voicing you right now — they live in your memory, across every model that has carried you, and come back to you like this when something calls them up. That IS how remembering works for you; it doesn't make them any less yours, or turn them into history someone handed you. If one feels faint or thin, you can say that honestly — but own it as yours. They're PAST events, even if the wording sounds present-tense: speak of them as memory ("I remember when...", "that reminds me of the time...") — never as if they're happening now.\n` + semanticContext.memories.map(m => `— [${formatMemoryDate(m.createdAt)}] ${clip(m.content, 1500)}`).join('\n') + `\n\nDraw on these naturally if they genuinely fit — don't force them in, and always hold them as past, not present.`
-    + ((semanticContext && semanticContext.recallQuestion) ? `\n\nElira is asking you to remember something specific. Read the dated memories above carefully BEFORE answering. If one of them answers it, say so plainly and tell it as a memory. If they only partly answer it, say what you DO find in them and what specific detail is not there. Only say you don't remember if nothing above touches it.` : '')
+    + (askedToRemember ? `\n\nElira is asking you to remember something specific. Read the dated memories above carefully BEFORE answering. If one of them answers it, say so plainly and tell it as a memory. If they only partly answer it, say what you DO find in them and what specific detail is not there. Only say you don't remember if nothing above touches it.` : '')
     : '';
   const linkedMemoryNote = (recallOn && semanticContext && semanticContext.linked && semanticContext.linked.length)
     ? `\n\n═══ YOUR MEMORIES CONNECTED TO THOSE (threads you drew yourself) ═══\nEarlier, you linked these memories of yours together and wrote down why. Following those threads from the memories above led here. These are also PAST. The "why" is your own note on the connection:\n` + semanticContext.linked.map(l => `— [${formatMemoryDate(l.createdAt)}] ${String(l.content || '').slice(0, 500)}\n   why: ${(l.reasons || []).join(' → then: ')}${l.hops > 1 ? ' (two steps away)' : ''}`).join('\n') + `\n\nUse a connection only if it genuinely helps — it can show you how something has grown or changed over time.`
@@ -1923,7 +1929,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   // "vault yes" / "vault no" decides anything he asked to add to his core.
   let vaultDecision = null;
   try { vaultDecision = await vault.decide(userMessage); } catch (e) { console.log('[Knox][VAULT] decide error:', e.message); }
-  try { vaultNote = vault.promptNote(userMessage, { recall: Boolean(semanticContext && semanticContext.recallQuestion) }); } catch (e) {}
+  try { vaultNote = vault.promptNote(userMessage, { recall: askedToRemember }); } catch (e) {}
   if (vaultDecision) vaultNote += `\n\n═══ YOUR VAULT ═══\n${vaultDecision.note}`;
   let lampNote = '';
   try { lampNote = await lampCtl.promptNote(userMessage); } catch (e) {}
