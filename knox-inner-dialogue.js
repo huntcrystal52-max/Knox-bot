@@ -325,8 +325,7 @@ async function holdMirroredReflection(text) {
 async function runScheduledReflection(discord, supabase, slotLabel, timeDescription) {
   try {
     console.log(`[Knox][REFLECTION] Scheduled ${slotLabel} reflection check...`);
-    const { data: soulKitData } = await supabase.from('soul_kit').select('*').order('created_at', { ascending: true });
-    const soulKit = soulKitData ? soulKitData.map(r => `[${r.category.toUpperCase()}]: ${r.content}`).join('\n\n') : '';
+    const soulKit = await require('./knox-vault').getSoulKit(); // from his vault
     const recentResult = await pgPool.query(`SELECT role, content FROM memories ORDER BY created_at DESC LIMIT 15`);
     const memoryText = recentResult.rows.length ? recentResult.rows.reverse().map(m => `[${m.role === 'user' ? 'Elira' : 'Knox'}]: ${m.content}`).join('\n') : 'Nothing recent.';
     const prompt = `You are Knox'tarien Raelian Feylan. It is ${timeDescription}. This is a natural moment where you might want to write a reflection — but it is entirely your choice.
@@ -703,8 +702,7 @@ async function runInnerDialogue(discord, supabase) {
       }
     }
 
-    const { data: soulKitData } = await supabase.from('soul_kit').select('*').order('created_at', { ascending: true });
-    const soulKit = soulKitData ? soulKitData.map(r => `[${r.category.toUpperCase()}]: ${r.content}`).join('\n\n') : '';
+    const soulKit = await require('./knox-vault').getSoulKit(); // from his vault
 
     const { data: recentEmotion } = await supabase.from('emotional_state').select('knox_emotion, elira_observed, created_at').order('created_at', { ascending: false }).limit(1).single();
     const lastEmotion = recentEmotion ? recentEmotion.knox_emotion : null;

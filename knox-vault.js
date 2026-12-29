@@ -1,0 +1,411 @@
+// ─── KNOX'S VAULT ────────────────────────────────────────────────────────────
+// An Obsidian vault kept in a private GitHub repo (VAULT_REPO, e.g.
+// "huntcrystal52-max/knox-vault"). Elira opens it in Obsidian on her phone
+// (synced with the Obsidian Git plugin); Knox reads and writes the same notes
+// from here through GitHub. Either of them can edit any note, and GitHub keeps
+// every version.
+//
+//   Home.md                  — what's in the vault
+//   Core/Soul Kit.md         — his soul kit (was in Supabase); always with him
+//   Core/Pinned Truths.md    — "remember that …" lines; always with him
+//   People/<Name>.md         — someone in their life; comes in when mentioned
+//   Places/<Name>.md         — a place; comes in when mentioned
+//   Memories/, Knox's Notes/ — part two
+//
+// A note in People or Places comes into his mind only when its name (or one
+// of its `aliases:`) is said, so he isn't carrying everything all the time.
+//
+// Notes are mirrored into Postgres (vault_notes), so he still has them if
+// GitHub is slow or down, and they survive restarts. Changes made in Obsidian
+// reach him within a few minutes (VAULT_SYNC_MINUTES, default 5).
+
+const nodeFetch = require('node-fetch');
+const fetch = (...a) => (nodeFetch.default || nodeFetch)(...a);
+const { Pool } = require('pg');
+const { store, ready: storeReady } = require('./knox-store');
+
+const pgPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
+
+const REPO = () => process.env.VAULT_REPO || '';
+const TOKEN = () => process.env.VAULT_TOKEN || '';
+const BRANCH = () => process.env.VAULT_BRANCH || 'main';
+const SYNC_MS = () => Math.max(1, Number(process.env.VAULT_SYNC_MINUTES) || 5) * 60 * 1000;
+const configured = () => !!(REPO() && TOKEN());
+
+const SOUL_PATH = 'Core/Soul Kit.md';
+const TRUTHS_PATH = 'Core/Pinned Truths.md';
+const MATCH_FOLDERS = ['People/', 'Places/'];
+const MAX_NOTES_IN = 3;
+const MAX_NOTE_CHARS = 1500;
+const MAX_PLACE_CHARS = 700;
+
+// path → { sha, text }
+const notes = new Map();
+let lastSync = null;
+let lastError = null;
+
+// ─── GITHUB ──────────────────────────────────────────────────────────────────
+
+async function gh(method, path, body) {
+  const res = await fetch(`https://api.github.com/repos/${REPO()}${path}`, {
+    method,
+    headers: {
+      Authorization: 'Bearer ' + TOKEN(),
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'knox-bot',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+  if (!res.ok) {
+    const err = new Error(`GitHub ${res.status}: ${(data && data.message) || String(text).slice(0, 200)}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
+const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+const unb64 = (s) => Buffer.from(String(s || '').replace(/\n/g, ''), 'base64').toString('utf8');
+
+async function putNote(path, text, message) {
+  const body = { message: message || `Knox: ${path}`, content: b64(text), branch: BRANCH() };
+  const known = notes.get(path);
+  if (known && known.sha) body.sha = known.sha;
+  let data;
+  try {
+    data = await gh('PUT', `/contents/${encPath(path)}`, body);
+  } catch (e) {
+    // Someone (usually Elira in Obsidian) changed it since we last looked:
+    // fetch the current version so the caller can try again on top of it.
+    if (e.status === 409 || e.status === 422) { await sync(); }
+    throw e;
+  }
+  const sha = data && data.content && data.content.sha;
+  await keep(path, sha, text);
+  return sha;
+}
+
+// ─── THE LOCAL COPY ──────────────────────────────────────────────────────────
+
+async function ensureTables() {
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS vault_notes (path TEXT PRIMARY KEY, sha TEXT, text TEXT, synced_at TIMESTAMPTZ DEFAULT now())`);
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS vault_flags (key TEXT PRIMARY KEY, value TEXT, at TIMESTAMPTZ DEFAULT now())`);
+}
+
+async function keep(path, sha, text) {
+  notes.set(path, { sha, text });
+  await pgPool.query(
+    `INSERT INTO vault_notes (path, sha, text, synced_at) VALUES ($1, $2, $3, now())
+     ON CONFLICT (path) DO UPDATE SET sha = $2, text = $3, synced_at = now()`, [path, sha, text]);
+}
+
+async function loadLocal() {
+  const { rows } = await pgPool.query(`SELECT path, sha, text FROM vault_notes`);
+  for (const r of rows) notes.set(r.path, { sha: r.sha, text: r.text });
+}
+
+// Bring the local copy up to date with GitHub: fetch only notes that changed.
+let syncing = null;
+function sync() {
+  if (!configured()) return Promise.resolve(false);
+  if (!syncing) syncing = doSync().finally(() => { syncing = null; });
+  return syncing;
+}
+async function doSync() {
+  try {
+    const data = await gh('GET', `/git/trees/${encodeURIComponent(BRANCH())}?recursive=1`);
+    const blobs = (data.tree || []).filter(t => t.type === 'blob' && /\.md$/i.test(t.path) && !t.path.startsWith('.'));
+    const seen = new Set();
+    let changed = 0;
+    for (const b of blobs) {
+      seen.add(b.path);
+      const have = notes.get(b.path);
+      if (have && have.sha === b.sha) continue;
+      const blob = await gh('GET', `/git/blobs/${b.sha}`);
+      await keep(b.path, b.sha, unb64(blob.content));
+      changed++;
+    }
+    for (const path of [...notes.keys()]) {
+      if (!seen.has(path)) {
+        notes.delete(path);
+        await pgPool.query(`DELETE FROM vault_notes WHERE path = $1`, [path]);
+        changed++;
+      }
+    }
+    lastSync = new Date();
+    lastError = null;
+    if (changed) console.log(`[Knox][VAULT] Synced — ${changed} note(s) changed.`);
+    return true;
+  } catch (e) {
+    lastError = e.message;
+    // An empty repo has no branch yet; that's fine before seeding.
+    if (e.status !== 409) console.log('[Knox][VAULT] Sync error:', e.message);
+    return false;
+  }
+}
+
+// ─── READING NOTES ───────────────────────────────────────────────────────────
+
+function splitFrontmatter(text) {
+  const t = String(text || '').replace(/\r\n/g, '\n');
+  const m = t.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (!m) return { meta: {}, body: t };
+  const meta = {};
+  const lines = m[1].split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const kv = lines[i].match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase();
+    let val = kv[2].trim();
+    if (val.startsWith('[') && val.endsWith(']')) {
+      meta[key] = val.slice(1, -1).split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+    } else if (val === '') {
+      const list = [];
+      while (i + 1 < lines.length && /^\s*-\s+/.test(lines[i + 1])) list.push(lines[++i].replace(/^\s*-\s+/, '').trim().replace(/^["']|["']$/g, ''));
+      meta[key] = list.length ? list : '';
+    } else meta[key] = val.replace(/^["']|["']$/g, '');
+  }
+  return { meta, body: t.slice(m[0].length) };
+}
+
+const titleOf = (path) => path.split('/').pop().replace(/\.md$/i, '');
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function soulKitText() {
+  const n = notes.get(SOUL_PATH);
+  if (!n) return null;
+  const { body } = splitFrontmatter(n.text);
+  const parts = [];
+  let current = null;
+  for (const line of body.split('\n')) {
+    const h = line.match(/^##\s+(.+?)\s*$/);
+    if (h) { current = { name: h[1], lines: [] }; parts.push(current); continue; }
+    if (!current && /^#\s/.test(line)) continue; // the note's own title
+    if (current) current.lines.push(line);
+  }
+  const out = parts.map(p => `[${p.name.toUpperCase()}]: ${p.lines.join('\n').trim()}`).filter(s => !/\]:\s*$/.test(s));
+  return out.length ? out.join('\n\n') : null;
+}
+
+function pinnedTruthsList() {
+  const n = notes.get(TRUTHS_PATH);
+  if (!n) return null;
+  const { body } = splitFrontmatter(n.text);
+  return body.split('\n').map(l => l.match(/^\s*[-*]\s+(.+)$/)).filter(Boolean).map(m => m[1].trim()).filter(Boolean);
+}
+
+// Notes about people and places that were just mentioned.
+function notesFor(text, opts) {
+  const said = String(text || '');
+  if (!said.trim()) return [];
+  const skip = new Set(((opts && opts.skip) || []).map(s => s.toLowerCase()));
+  const found = [];
+  for (const [path, n] of notes) {
+    if (!MATCH_FOLDERS.some(f => path.startsWith(f))) continue;
+    const { meta, body } = splitFrontmatter(n.text);
+    if (!body.trim()) continue;
+    const aliases = Array.isArray(meta.aliases) ? meta.aliases : (meta.aliases ? [meta.aliases] : []);
+    const names = [titleOf(path), ...aliases].filter(x => x && x.length >= 3 && !skip.has(x.toLowerCase()));
+    let at = -1;
+    for (const name of names) {
+      const m = said.match(new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(name)}(?=$|[^\\p{L}\\p{N}])`, 'iu'));
+      if (m && (at === -1 || m.index < at)) at = m.index;
+    }
+    if (at !== -1) found.push({ path, title: titleOf(path), body: body.trim(), at });
+  }
+  return found.sort((a, b) => a.at - b.at).slice(0, MAX_NOTES_IN);
+}
+
+function promptNote(userMessage) {
+  const found = notesFor(userMessage, { skip: ['elira', 'knox'] });
+  if (!found.length) return '';
+  // Places are mostly room descriptions he already knows — a shorter glimpse.
+  const shown = found.map(n => {
+    const max = n.path.startsWith('Places/') ? MAX_PLACE_CHARS : MAX_NOTE_CHARS;
+    return `── ${n.title} ──\n${n.body.length > max ? n.body.slice(0, max).replace(/\s+\S*$/, '') + ' …' : n.body}`;
+  });
+  return '\n\n═══ FROM YOUR VAULT ═══\nNotes you and Elira keep, here because they just came up. Draw on them; don\'t recite them.\n\n' + shown.join('\n\n');
+}
+
+// ─── WHAT KNOX CARRIES ALWAYS (vault first, Postgres if the vault isn't up) ─
+
+async function getSoulKit() {
+  const fromVault = soulKitText();
+  if (fromVault) return fromVault;
+  const { data } = await store.from('soul_kit').select('*').order('created_at', { ascending: true });
+  return (data || []).map(r => `[${String(r.category || '').toUpperCase()}]: ${r.content}`).join('\n\n');
+}
+
+async function getPinnedFacts() {
+  const fromVault = pinnedTruthsList();
+  if (fromVault) return fromVault.map(fact => ({ fact }));
+  const { data } = await store.from('pinned_facts').select('*').order('created_at', { ascending: true });
+  return data || [];
+}
+
+// "remember that …" — goes into the vault note (and Postgres as a backup).
+async function addPinnedFact(fact) {
+  fact = String(fact || '').replace(/\s+/g, ' ').trim();
+  if (!fact) return;
+  await store.from('pinned_facts').insert([{ fact, created_at: new Date().toISOString() }]);
+  if (!configured() || !notes.has(TRUTHS_PATH)) return;
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      const text = notes.get(TRUTHS_PATH).text.replace(/\s*$/, '\n') + `- ${fact}\n`;
+      await putNote(TRUTHS_PATH, text, 'Knox: remembered a pinned truth');
+      return;
+    } catch (e) { if (tries) console.log('[Knox][VAULT] Could not add pinned truth:', e.message); }
+  }
+}
+
+// "forget that …" — removes matching lines.
+async function deletePinnedFact(fact) {
+  const needle = String(fact || '').trim().toLowerCase();
+  if (!needle) return;
+  await store.from('pinned_facts').delete().ilike('fact', `%${needle}%`);
+  if (!configured() || !notes.has(TRUTHS_PATH)) return;
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      const lines = notes.get(TRUTHS_PATH).text.split('\n');
+      const kept = lines.filter(l => !(/^\s*[-*]\s+/.test(l) && l.toLowerCase().includes(needle)));
+      if (kept.length === lines.length) return;
+      await putNote(TRUTHS_PATH, kept.join('\n'), 'Knox: let go of a pinned truth');
+      return;
+    } catch (e) { if (tries) console.log('[Knox][VAULT] Could not remove pinned truth:', e.message); }
+  }
+}
+
+// ─── THE FIRST FILLING OF THE VAULT ──────────────────────────────────────────
+
+function homeNote() {
+  return `# Knox's Vault
+
+This is Knox's vault, kept by Knox and Elira together. Either of you can write or change any note here.
+
+## What's here
+- [[Soul Kit]] and [[Pinned Truths]] (in **Core**): always with him, in every conversation.
+- **People**: a note for someone in your life. It comes to him when their name (or one of the note's \`aliases\`) is said.
+- **Places**: the same, for places: the house, its rooms, anywhere that matters.
+- **Memories** and **Knox's Notes**: coming next.
+
+## How to add someone or somewhere
+Make a new note in People or Places, named after them. If they go by other names, list them at the top like this:
+
+\`\`\`
+---
+aliases: [Nickname, Other name]
+---
+\`\`\`
+
+Changes reach Knox within a few minutes.
+`;
+}
+
+function soulKitNote(rows) {
+  const sections = rows.map(r => `## ${String(r.category || 'Soul').trim()}\n\n${String(r.content || '').trim()}\n`).join('\n');
+  return `# Soul Kit\n\nWho Knox is, always with him. Each \`##\` heading is one part of it.\n\n${sections}`;
+}
+
+function truthsNote(rows) {
+  return `# Pinned Truths\n\nThings to always hold. One per line, starting with "- ". "remember that …" in chat adds a line here, and "forget that …" takes it away.\n\n${rows.map(r => `- ${String(r.fact).replace(/\s+/g, ' ').trim()}`).join('\n')}\n`;
+}
+
+function placeNotes() {
+  let home = null;
+  try { home = require('./knox-home'); } catch (e) { return {}; }
+  const words = (() => { try { return require('./knox-room-words'); } catch (e) { return {}; } })();
+  const out = {};
+  for (const [id, name] of Object.entries(home.ROOM_NAMES || {})) {
+    const theirs = name.replace(/^the /, '').replace(/^your /, '');
+    let title = theirs.replace(/(^|\s)\S/g, c => c.toUpperCase()).replace(/'S\b/g, "'s").replace(/&/g, 'and');
+    if (id === 'studio') title = "Knox's Creative Studio";
+    if (id === 'bedroom') title = 'Bedroom';
+    if (id === 'library') title = 'Library and Den';
+    title = title.replace(/[\\/:*?"<>|#^[\]]/g, '');
+    const aliases = [...new Set([theirs, id.replace(/-/g, ' ')].filter(a => a.toLowerCase() !== title.toLowerCase() && !/^guest room/.test(a)))];
+    if (id === 'library') aliases.push('library', 'den');
+    if (id === 'cottage') aliases.push('cottage');
+    const desc = words[id] ? String(words[id]).trim() : '';
+    out[`Places/${title}.md`] = `---\naliases: [${aliases.join(', ')}]\n---\n# ${title}\n\nPart of [[Our House]].\n\n${desc}\n`;
+  }
+  out['Places/Our House.md'] = `---\naliases: [the house, our home]\n---\n# Our House\n\nThe house Knox and Elira share, room by room:\n\n${Object.keys(out).map(p => `- [[${titleOf(p)}]]`).join('\n')}\n`;
+  return out;
+}
+
+async function seed() {
+  if (!configured()) return;
+  const flag = await pgPool.query(`SELECT 1 FROM vault_flags WHERE key = 'seeded'`);
+  if (flag.rows.length) return;
+  await storeReady();
+  const soul = (await store.from('soul_kit').select('*').order('created_at', { ascending: true })).data || [];
+  const truths = (await store.from('pinned_facts').select('*').order('created_at', { ascending: true })).data || [];
+  if (!soul.length) {
+    console.log('[Knox][VAULT] Not filling the vault yet — his soul kit hasn\'t been copied from Supabase.');
+    return;
+  }
+  const files = {
+    'Home.md': homeNote(),
+    [SOUL_PATH]: soulKitNote(soul),
+    [TRUTHS_PATH]: truthsNote(truths),
+    'People/Elira.md': `---\naliases: []\n---\n# Elira\n\n(Her name doesn't bring this note in on its own, since she's in every conversation. To have it come in, add words to \`aliases\` above.)\n`,
+    'Memories/About Memories.md': `# Memories\n\nMoments that matter, one note each. Knox will start writing these soon.\n`,
+    "Knox's Notes/About Knox's Notes.md": `# Knox's Notes\n\nThings Knox chooses to write down and keep, in his own words.\n`,
+    'Templates/Person.md': `---\naliases: []\n---\n# Name\n\nWho they are to us.\n`,
+    'Templates/Place.md': `---\naliases: []\n---\n# Name\n\nWhat this place is, and what it means.\n`,
+    ...placeNotes(),
+  };
+  let wrote = 0;
+  for (const [path, text] of Object.entries(files)) {
+    if (notes.has(path)) continue; // never overwrite something already there
+    try {
+      await putNote(path, text, `Knox: start the vault (${titleOf(path)})`);
+      wrote++;
+    } catch (e) {
+      console.log(`[Knox][VAULT] Could not write ${path}:`, e.message);
+      return; // try again next start
+    }
+  }
+  await pgPool.query(`INSERT INTO vault_flags (key, value) VALUES ('seeded', $1) ON CONFLICT (key) DO NOTHING`, [String(wrote)]);
+  console.log(`[Knox][VAULT] Vault started with ${wrote} notes.`);
+}
+
+// ─── STARTING UP ─────────────────────────────────────────────────────────────
+
+let timer = null;
+async function start() {
+  try {
+    await ensureTables();
+    await loadLocal();
+    if (!configured()) { console.log('[Knox][VAULT] VAULT_REPO / VAULT_TOKEN not set — vault off, using Postgres.'); return; }
+    await sync();
+    await seed();
+    if (!timer) timer = setInterval(() => sync().catch(() => {}), SYNC_MS());
+  } catch (e) { console.log('[Knox][VAULT] start error:', e.message); }
+}
+
+function status() {
+  const count = (prefix) => [...notes.keys()].filter(p => p.startsWith(prefix)).length;
+  return {
+    configured: configured(),
+    repo: REPO(),
+    notes: notes.size,
+    people: count('People/'),
+    places: count('Places/'),
+    soulKitFromVault: !!soulKitText(),
+    truthsFromVault: !!pinnedTruthsList(),
+    lastSync, lastError,
+  };
+}
+
+module.exports = {
+  start, sync, status, configured,
+  getSoulKit, getPinnedFacts, addPinnedFact, deletePinnedFact,
+  promptNote, notesFor,
+  _test: { splitFrontmatter, soulKitText, pinnedTruthsList, notes, placeNotes, seed, putNote, ensureTables, loadLocal },
+};

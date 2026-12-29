@@ -14,16 +14,12 @@
 
 const fetch = require('node-fetch');
 const { Pool } = require('pg');
-const { createClient } = require('@supabase/supabase-js');
 const neo4jMemory = require('./knox-neo4j');
 const reach = require('./knox-reach');
 
 const pgPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
-let supabase = null;
-function getSupabase() {
-  if (!supabase && process.env.SUPABASE_URL && process.env.SUPABASE_KEY) supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
-  return supabase;
-}
+// His emotional log used to be in Supabase; it's in Postgres now.
+function getSupabase() { return require('./knox-store').store; }
 
 // His constitution — the same identity he speaks from in chat. His notes are
 // written from inside it, not by a separate "summarise as Knox" narrator.
