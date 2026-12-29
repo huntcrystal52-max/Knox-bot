@@ -25,7 +25,10 @@ const TZ = () => process.env.TIMEZONE || 'Europe/London';
 const MAX_MEMORIES_A_DAY = 3;
 
 let systemPrompt = '';
-function init(opts) { systemPrompt = (opts && opts.systemPrompt) || ''; }
+function init(opts) {
+  systemPrompt = (opts && opts.systemPrompt) || '';
+  if (!(opts && opts.noBackfill)) startBackfill();
+}
 
 async function callModel(prompt, temperature) {
   try {
@@ -77,6 +80,7 @@ function memoryNoteText(ymd, m) {
 // ─── THE DAY'S MEMORIES ──────────────────────────────────────────────────────
 
 let writing = false;
+const failures = new Map();
 async function writeDayMemories(ymd) {
   if (!vault.configured() || writing) return null;
   writing = true;
@@ -111,9 +115,15 @@ Places with notes: ${places.length ? places.join(', ') : '(none yet)'}
 ${parts.join('\n\n')}`;
 
     const raw = await callModel(prompt, 0.5);
-    if (!raw) return null; // try again next tick
-    const list = parseJsonArray(raw);
-    if (!list) { console.log('[Knox][VAULT] Memories came back unreadable — will try again.'); return null; }
+    const list = raw ? parseJsonArray(raw) : null;
+    if (!list) {
+      // Try again later — but after three goes, let that day be.
+      const tries = (failures.get(ymd) || 0) + 1;
+      failures.set(ymd, tries);
+      console.log(`[Knox][VAULT] Memories for ${ymd} didn't come back readable (try ${tries}).`);
+      if (tries >= 3) await mark('failed');
+      return null;
+    }
 
     const memories = list.slice(0, MAX_MEMORIES_A_DAY).map(m => ({
       title: cleanTitle(m && m.title),
@@ -140,6 +150,49 @@ ${parts.join('\n\n')}`;
   } finally {
     writing = false;
   }
+}
+
+// ─── FILLING IN THE PAST ─────────────────────────────────────────────────────
+// Every day that has a daily note (back to when they started) gets the same
+// look-back, newest first, a few days at a time so it stays gentle on the
+// model. Days already done are skipped. Runs until there are none left.
+
+const BACKFILL_EVERY_MS = 20 * 60 * 1000;
+const BACKFILL_DAYS_PER_RUN = 3;
+let backfillTimer = null;
+
+async function backfillSome(n) {
+  if (!vault.configured()) return 0;
+  const { rows } = await pgPool.query(
+    `SELECT to_char(d.day, 'YYYY-MM-DD') AS ymd FROM daily_summaries d
+       WHERE d.summary <> 'A quiet day — hardly anything was said.'
+         AND d.day < (now() AT TIME ZONE $1)::date - 1
+         AND NOT EXISTS (SELECT 1 FROM vault_flags f WHERE f.key = 'memories-' || to_char(d.day, 'YYYY-MM-DD'))
+       ORDER BY d.day DESC LIMIT $2`, [TZ(), n || BACKFILL_DAYS_PER_RUN]).catch(() => ({ rows: [] }));
+  let done = 0;
+  for (const r of rows) {
+    const wrote = await writeDayMemories(r.ymd);
+    if (wrote) done++;
+  }
+  if (rows.length) console.log(`[Knox][VAULT] Filling in the past: looked back over ${rows.length} day(s).`);
+  return rows.length;
+}
+
+function startBackfill() {
+  if (backfillTimer) return;
+  backfillTimer = setInterval(() => backfillSome().then(left => {
+    if (!left) { clearInterval(backfillTimer); backfillTimer = null; console.log('[Knox][VAULT] Past memories all looked back over.'); }
+  }).catch(() => {}), BACKFILL_EVERY_MS);
+  setTimeout(() => backfillSome().catch(() => {}), 2 * 60 * 1000);
+}
+
+async function backfillLeft() {
+  const { rows } = await pgPool.query(
+    `SELECT count(*)::int AS n FROM daily_summaries d
+       WHERE d.summary <> 'A quiet day — hardly anything was said.'
+         AND d.day < (now() AT TIME ZONE $1)::date - 1
+         AND NOT EXISTS (SELECT 1 FROM vault_flags f WHERE f.key = 'memories-' || to_char(d.day, 'YYYY-MM-DD'))`, [TZ()]).catch(() => ({ rows: [{ n: 0 }] }));
+  return rows[0].n;
 }
 
 // ─── HIS OWN NOTES ───────────────────────────────────────────────────────────
@@ -177,4 +230,4 @@ async function knoxNote(content) {
   return null;
 }
 
-module.exports = { init, writeDayMemories, knoxNote, _test: { parseJsonArray, realNames, memoryNoteText, cleanTitle } };
+module.exports = { init, writeDayMemories, knoxNote, backfillSome, backfillLeft, _test: { parseJsonArray, realNames, memoryNoteText, cleanTitle } };
