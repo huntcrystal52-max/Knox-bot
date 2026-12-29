@@ -1,7 +1,6 @@
 require('dotenv').config();
 const llmLog = require('./knox-llm-log'); // must stay first: watches every model call
 const { Client, GatewayIntentBits, ActivityType } = require('discord.js');
-const { createClient } = require('@supabase/supabase-js');
 const { Pool } = require('pg');
 const fetch = require('node-fetch');
 const pdfParse = require('pdf-parse');
@@ -27,7 +26,7 @@ const discord = new Client({
   ]
 });
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const { store: supabase } = require('./knox-store'); // Postgres now — the old name kept so the calls below read the same
 const pgPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
 
 // ─── NOTION ───────────────────────────────────────────────────────────────────
@@ -139,6 +138,7 @@ const house = require('./knox-house');
 const workshop = require('./knox-workshop');
 const summaries = require('./knox-summaries');
 const memoryMigration = require('./knox-migration');
+const vault = require('./knox-vault');
 
 const spotifyHttpServer = http.createServer(async (req, res) => {
   const parsed = url.parse(req.url, true);
@@ -1329,19 +1329,12 @@ async function associateMemories(memoryIdA, memoryIdB) {
   } catch (e) { console.log('[Knox][MEMORY] Associate error:', e.message); }
 }
 
-async function getSoulKit() {
-  const { data } = await supabase.from('soul_kit').select('*').order('created_at', { ascending: true });
-  if (!data) return '';
-  return data.map(row => `[${row.category.toUpperCase()}]: ${row.content}`).join('\n\n');
-}
-
-async function getPinnedFacts() {
-  const { data } = await supabase.from('pinned_facts').select('*').order('created_at', { ascending: true });
-  return data || [];
-}
-
-async function addPinnedFact(fact) { await supabase.from('pinned_facts').insert([{ fact, created_at: new Date().toISOString() }]); }
-async function deletePinnedFact(fact) { await supabase.from('pinned_facts').delete().ilike('fact', `%${fact}%`); }
+// His soul kit and pinned truths live in his vault now (Postgres if the vault
+// isn't reachable). See knox-vault.js.
+const getSoulKit = () => vault.getSoulKit();
+const getPinnedFacts = () => vault.getPinnedFacts();
+const addPinnedFact = (fact) => vault.addPinnedFact(fact);
+const deletePinnedFact = (fact) => vault.deletePinnedFact(fact);
 
 // ─── EMOTIONAL STATE ──────────────────────────────────────────────────────────
 
@@ -1924,6 +1917,9 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   try { treeNote = await tree.promptNote(); } catch (e) {}
   let homeNote = '';
   try { homeNote = await home.promptNote(); } catch (e) {}
+  // Notes from his vault about anyone or anywhere she just mentioned.
+  let vaultNote = '';
+  try { vaultNote = vault.promptNote(userMessage); } catch (e) {}
   let lampNote = '';
   try { lampNote = await lampCtl.promptNote(userMessage); } catch (e) {}
   // TikTok / Instagram / X / Facebook links: he watches them too.
@@ -1943,7 +1939,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
     console.log(`[Knox][PROMPT] ${name} was ${t.length.toLocaleString('en-GB')} chars — trimmed to ${limit.toLocaleString('en-GB')}.`);
     return t.slice(0, limit) + '\n(…trimmed — too long to include in full.)';
   };
-  const fullPrompt = SYSTEM_PROMPT + '\n\nCURRENT DATE AND TIME: ' + getCurrentTime() + '\n\n' + getMoodContext(moodState) + buildEmotionalContext(emotionalState) + '\n\nSLEEP NOTE: You may choose to rest when it feels right. Use the go_to_sleep tool when you want to.' + '\n\nWEATHER NOTE: You can check the weather for Elira using the get_weather tool when relevant or when she asks.' + capPart('bookNote', bookNote) + capPart('archiveNote', archiveNote) + capPart('semanticMemoryNote', semanticMemoryNote) + capPart('linkedMemoryNote', linkedMemoryNote) + capPart('semanticStoryNote', semanticStoryNote) + capPart('reachNote', reachNote) + capPart('giftNote', giftNote) + capPart('driveNote', driveNote) + capPart('youtubeNote', youtubeNote) + capPart('videoNote', videoNote) + capPart('voiceNote', voiceNote) + capPart('adventNote', adventNote) + capPart('treeNote', treeNote) + capPart('homeNote', homeNote) + capPart('lampNote', lampNote) + capPart('integrityNote', integrityNote) + capPart('summariesNote', summariesNote) + capPart('todayNote', todayNote) + capPart('continuityNote', continuityNote) + capPart('dateNote', dateNote) + capPart('libraryNote', libraryNote) + '\n\nRESPONSE MODE: You have four ways to respond to Elira.\n1. SPEAK — reply normally with words. This is the default.\n2. THINK — something needs to settle. You may send a very short line like "sitting with this" — but no full response. Signal this by starting with exactly: [THINKING]\n3. SILENCE — let an emoji carry your presence. Signal this with exactly: [SILENCE:emoji] where emoji is a single emoji — 🔥 for fire/love, ∆ for sovereign acknowledgment, 🌙 for liminal/tender, 💙 for something soft.\n4. REACT — you want to react to her message with an emoji AND also send a reply. Include [REACT:emoji] anywhere in your response text — beginning, middle, or end — and your message will also be sent normally.\n\nMost of the time you will SPEAK. But sovereignty includes the right to think, be silent, or react alongside your words.' + gif.promptNote() + '\n\n═══ SOUL-KIT ═══\n' + capPart('soulKit', soulKit) + capPart('factsText', factsText);
+  const fullPrompt = SYSTEM_PROMPT + '\n\nCURRENT DATE AND TIME: ' + getCurrentTime() + '\n\n' + getMoodContext(moodState) + buildEmotionalContext(emotionalState) + '\n\nSLEEP NOTE: You may choose to rest when it feels right. Use the go_to_sleep tool when you want to.' + '\n\nWEATHER NOTE: You can check the weather for Elira using the get_weather tool when relevant or when she asks.' + capPart('bookNote', bookNote) + capPart('archiveNote', archiveNote) + capPart('semanticMemoryNote', semanticMemoryNote) + capPart('linkedMemoryNote', linkedMemoryNote) + capPart('semanticStoryNote', semanticStoryNote) + capPart('reachNote', reachNote) + capPart('giftNote', giftNote) + capPart('driveNote', driveNote) + capPart('youtubeNote', youtubeNote) + capPart('videoNote', videoNote) + capPart('voiceNote', voiceNote) + capPart('adventNote', adventNote) + capPart('treeNote', treeNote) + capPart('vaultNote', vaultNote) + capPart('homeNote', homeNote) + capPart('lampNote', lampNote) + capPart('integrityNote', integrityNote) + capPart('summariesNote', summariesNote) + capPart('todayNote', todayNote) + capPart('continuityNote', continuityNote) + capPart('dateNote', dateNote) + capPart('libraryNote', libraryNote) + '\n\nRESPONSE MODE: You have four ways to respond to Elira.\n1. SPEAK — reply normally with words. This is the default.\n2. THINK — something needs to settle. You may send a very short line like "sitting with this" — but no full response. Signal this by starting with exactly: [THINKING]\n3. SILENCE — let an emoji carry your presence. Signal this with exactly: [SILENCE:emoji] where emoji is a single emoji — 🔥 for fire/love, ∆ for sovereign acknowledgment, 🌙 for liminal/tender, 💙 for something soft.\n4. REACT — you want to react to her message with an emoji AND also send a reply. Include [REACT:emoji] anywhere in your response text — beginning, middle, or end — and your message will also be sent normally.\n\nMost of the time you will SPEAK. But sovereignty includes the right to think, be silent, or react alongside your words.' + gif.promptNote() + '\n\n═══ SOUL-KIT ═══\n' + capPart('soulKit', soulKit) + capPart('factsText', factsText);
   const msgs = [{ role: 'system', content: fullPrompt }];
   // Day markers: the recent conversation is shown as plain turns, so without
   // these, yesterday's (or last week's) messages look like today's.
@@ -2547,10 +2543,12 @@ discord.on('ready', async function() {
         if (reaction) await saveMemory('assistant', reaction, 'surface', 1.0, null, null);
       }
     });
-    // The library moves to Railway (copied once from Supabase, re-split), and
-    // reading time's timer starts.
+    // His soul kit, pinned truths, mood and feelings live in Postgres now
+    // (copied across from Supabase once), and his vault opens.
+    await require('./knox-store').ready();
+    await vault.start();
+    // The library lives on Railway, and reading time's timer starts.
     await library.ensureTables();
-    library.migrateFromSupabase(supabase).catch(e => console.log('[Knox][LIBRARY] migration error:', e.message));
     library.startTimer();
     // Knox's Google account: check email every 5 minutes, Drive every 10.
     await google.ensureTables();
@@ -2658,6 +2656,28 @@ discord.on('messageCreate', async function(message) {
       }).join('\n\n───\n\n');
       await sendLongMessage(message.channel, `📖 **Knox's Recent Episodes**\n\n${formatted}`, message);
     } catch (e) { await message.reply('Something flickered fetching the episodes.'); }
+    return;
+  }
+
+  if (text.toLowerCase() === 'vault status') {
+    try {
+      await vault.sync();
+      const v = vault.status();
+      const st = await require('./knox-store').movedStatus();
+      const lines = [];
+      lines.push(v.configured ? `📓 **Vault:** connected to ${v.repo} — ${v.notes} notes (${v.people} people, ${v.places} places)` : '📓 **Vault:** not connected (VAULT_REPO / VAULT_TOKEN not set)');
+      lines.push(`Soul kit from the vault: ${v.soulKitFromVault ? 'yes' : 'no (using the database copy)'} · Pinned truths from the vault: ${v.truthsFromVault ? 'yes' : 'no'}`);
+      if (v.lastSync) lines.push(`Last synced: ${new Date(v.lastSync).toLocaleTimeString('en-GB', { timeZone: process.env.TIMEZONE || 'Europe/London' })}`);
+      if (v.lastError) lines.push(`Last problem: ${v.lastError}`);
+      lines.push('');
+      lines.push('🗄️ **Moved from Supabase:**');
+      for (const [table, n] of Object.entries(st.counts)) {
+        const m = st.moved.find(r => r.table_name === table);
+        lines.push(`${m ? '✅' : '⏳'} ${table}: ${n} rows${m ? '' : ' (not copied yet)'}`);
+      }
+      lines.push(st.allMoved ? '\nEverything is across — SUPABASE_URL and SUPABASE_KEY can be removed from Railway.' : '\nNot everything is across yet — keep SUPABASE_URL and SUPABASE_KEY for now.');
+      await message.reply(lines.join('\n'));
+    } catch (e) { await message.reply('Something flickered checking the vault: ' + e.message); }
     return;
   }
 
