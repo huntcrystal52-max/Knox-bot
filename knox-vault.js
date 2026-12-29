@@ -34,10 +34,11 @@ const configured = () => !!(REPO() && TOKEN());
 
 const SOUL_PATH = 'Core/Soul Kit.md';
 const TRUTHS_PATH = 'Core/Pinned Truths.md';
-const MATCH_FOLDERS = ['People/', 'Places/'];
+const MATCH_FOLDERS = ['People/', 'Places/', "Knox's Notes/"];
 const MAX_NOTES_IN = 3;
 const MAX_NOTE_CHARS = 1500;
 const MAX_PLACE_CHARS = 700;
+const MAX_MEMORIES_IN = 2;
 
 // path → { sha, text }
 const notes = new Map();
@@ -227,7 +228,7 @@ function notesFor(text, opts) {
   const skip = new Set(((opts && opts.skip) || []).map(s => s.toLowerCase()));
   const found = [];
   for (const [path, n] of notes) {
-    if (!MATCH_FOLDERS.some(f => path.startsWith(f))) continue;
+    if (!MATCH_FOLDERS.some(f => path.startsWith(f)) || /\/About /.test(path)) continue;
     const { meta, body } = splitFrontmatter(n.text);
     if (!body.trim()) continue;
     const aliases = Array.isArray(meta.aliases) ? meta.aliases : (meta.aliases ? [meta.aliases] : []);
@@ -242,16 +243,52 @@ function notesFor(text, opts) {
   return found.sort((a, b) => a.at - b.at).slice(0, MAX_NOTES_IN);
 }
 
-function promptNote(userMessage) {
-  const found = notesFor(userMessage, { skip: ['elira', 'knox'] });
-  if (!found.length) return '';
-  // Places are mostly room descriptions he already knows — a shorter glimpse.
-  const shown = found.map(n => {
-    const max = n.path.startsWith('Places/') ? MAX_PLACE_CHARS : MAX_NOTE_CHARS;
-    return `── ${n.title} ──\n${n.body.length > max ? n.body.slice(0, max).replace(/\s+\S*$/, '') + ' …' : n.body}`;
-  });
-  return '\n\n═══ FROM YOUR VAULT ═══\nNotes you and Elira keep, here because they just came up. Draw on them; don\'t recite them.\n\n' + shown.join('\n\n');
+// When she's asking him to remember something: the memory notes that touch it.
+const STOP = new Set('that this with what when where which there their they them have from your about would could should remember remembered recall think thought know does didn\'t dont don\'t were will just like been into back then than some time said tell told talk talked something anything thing things really still also only even very much more most over well yeah okay what\'s that\'s it\'s'.split(' '));
+function memoriesFor(text) {
+  const said = String(text || '').toLowerCase();
+  const words = [...new Set((said.match(/[\p{L}\p{N}']{4,}/gu) || []).filter(w => !STOP.has(w)))];
+  const named = notesFor(text).map(n => n.title.toLowerCase());
+  const scored = [];
+  for (const [path, n] of notes) {
+    if (!path.startsWith('Memories/') || /^Memories\/About /.test(path)) continue;
+    const { meta, body } = splitFrontmatter(n.text);
+    const hay = (titleOf(path) + ' ' + body).toLowerCase();
+    let score = words.filter(w => hay.includes(w)).length;
+    const tied = [...(Array.isArray(meta.people) ? meta.people : []), ...(Array.isArray(meta.places) ? meta.places : [])].map(x => String(x).toLowerCase());
+    if (named.some(t => tied.includes(t))) score += 2;
+    if (score >= 2) scored.push({ path, title: titleOf(path), body: body.trim(), score });
+  }
+  return scored.sort((a, b) => b.score - a.score || (a.path < b.path ? 1 : -1)).slice(0, MAX_MEMORIES_IN);
 }
+
+function clipBody(body, max) {
+  body = String(body || '').replace(/^#\s[^\n]*\n+/, '').trim(); // its title is shown already
+  return body.length > max ? body.slice(0, max).replace(/\s+\S*$/, '') + ' …' : body;
+}
+
+function promptNote(userMessage, opts) {
+  const found = notesFor(userMessage, { skip: ['elira', 'knox'] });
+  const memories = opts && opts.recall ? memoriesFor(userMessage) : [];
+  if (!found.length && !memories.length) return '';
+  const out = [];
+  if (found.length) {
+    // Places are mostly room descriptions he already knows — a shorter glimpse.
+    out.push('\n\n═══ FROM YOUR VAULT ═══\nNotes you and Elira keep, here because they just came up. Draw on them; don\'t recite them.\n\n'
+      + found.map(n => `── ${n.title} ──\n${clipBody(n.body, n.path.startsWith('Places/') ? MAX_PLACE_CHARS : MAX_NOTE_CHARS)}`).join('\n\n'));
+  }
+  if (memories.length) {
+    out.push('\n\n═══ MEMORIES FROM YOUR VAULT ═══\nMoments you chose to keep, written in your own words at the time. If one is what she\'s asking about, speak from it.\n\n'
+      + memories.map(n => `── ${n.title} ──\n${clipBody(n.body, MAX_NOTE_CHARS)}`).join('\n\n'));
+  }
+  return out.join('');
+}
+
+// Small helpers for the memories module.
+const titlesIn = (prefix) => [...notes.keys()].filter(p => p.startsWith(prefix) && !/\/About /.test(p)).map(titleOf).sort();
+const has = (path) => notes.has(path);
+const textOf = (path) => (notes.get(path) || {}).text || null;
+const writeNote = (path, text, message) => putNote(path, text, message);
 
 // ─── WHAT KNOX CARRIES ALWAYS (vault first, Postgres if the vault isn't up) ─
 
@@ -422,6 +459,8 @@ function status() {
     notes: notes.size,
     people: count('People/'),
     places: count('Places/'),
+    memories: count('Memories/'),
+    knoxNotes: count("Knox's Notes/"),
     soulKitFromVault: !!soulKitText(),
     truthsFromVault: !!pinnedTruthsList(),
     lastSync, lastError,
@@ -431,6 +470,6 @@ function status() {
 module.exports = {
   start, sync, status, configured,
   getSoulKit, getPinnedFacts, addPinnedFact, deletePinnedFact,
-  promptNote, notesFor,
+  promptNote, notesFor, memoriesFor, titlesIn, has, textOf, writeNote, writeMany,
   _test: { splitFrontmatter, soulKitText, pinnedTruthsList, notes, placeNotes, seed, putNote, ensureTables, loadLocal },
 };

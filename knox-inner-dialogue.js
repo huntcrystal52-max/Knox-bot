@@ -1379,6 +1379,13 @@ async function executeKnoxChoice(discord, supabase, inner, timeSinceElira) {
         break;
       }
 
+      case 'vault_note': {
+        const kept = await require('./knox-vault-memories').knoxNote(content);
+        if (!kept) return false;
+        await saveMemoryPg('assistant', `[${kept.added ? 'Added to my note' : 'Wrote a note in my vault'} "${kept.title}"] ${String(kept.text).slice(0, 1500)}`, 'surface', 0.75, 'vault', inner.emotion_named || null);
+        break;
+      }
+
       case 'hallway_note': {
         const left = await require('./knox-home').knoxNote(content);
         if (!left) return false;

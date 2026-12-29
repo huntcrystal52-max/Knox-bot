@@ -274,6 +274,7 @@ const ROOM_NAMES = {
 };
 const CHOICE_PLACES = {
   wake: ['bedroom', 'just woken'], hallway_note: ['hallway', 'leaving a note on the hallway table'],
+  vault_note: ['conservatory', 'writing in his vault at his desk'],
   open_journal: ['studio', 'by his journal room'], decorate_tree: ['front-room', 'by the Christmas tree'],
   love_note: ['bedroom', 'at the love notes board'], write: ['conservatory', 'writing at his desk'],
   continue_work: ['conservatory', 'writing at his desk'], complete_work: ['conservatory', 'finishing a piece at his desk'],
