@@ -73,7 +73,7 @@ const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 const unb64 = (s) => Buffer.from(String(s || '').replace(/\n/g, ''), 'base64').toString('utf8');
 
-async function putNote(path, text, message) {
+async function putNote(path, text, message, retried) {
   const body = { message: message || `Knox: ${path}`, content: b64(text), branch: BRANCH() };
   const known = notes.get(path);
   if (known && known.sha) body.sha = known.sha;
@@ -83,12 +83,32 @@ async function putNote(path, text, message) {
   } catch (e) {
     // Someone (usually Elira in Obsidian) changed it since we last looked:
     // fetch the current version so the caller can try again on top of it.
-    if (e.status === 409 || e.status === 422) { await sync(); }
+    if (e.status === 409 || e.status === 422) {
+      await sync();
+      if (!retried && !(known && notes.get(path) && notes.get(path).sha !== known.sha)) {
+        await new Promise(r => setTimeout(r, 1500));
+        return putNote(path, text, message, true);
+      }
+    }
     throw e;
   }
   const sha = data && data.content && data.content.sha;
   await keep(path, sha, text);
   return sha;
+}
+
+// Write several notes in one commit (GitHub's tree API).
+async function writeMany(entries, message) {
+  const ref = await gh('GET', `/git/ref/heads/${encodeURIComponent(BRANCH())}`);
+  const parentSha = ref.object.sha;
+  const parent = await gh('GET', `/git/commits/${parentSha}`);
+  const tree = await gh('POST', '/git/trees', {
+    base_tree: parent.tree.sha,
+    tree: entries.map(([path, text]) => ({ path, mode: '100644', type: 'blob', content: text })),
+  });
+  const commit = await gh('POST', '/git/commits', { message, tree: tree.sha, parents: [parentSha] });
+  await gh('PATCH', `/git/refs/heads/${encodeURIComponent(BRANCH())}`, { sha: commit.sha });
+  await sync();
 }
 
 // ─── THE LOCAL COPY ──────────────────────────────────────────────────────────
@@ -338,8 +358,13 @@ function placeNotes() {
   return out;
 }
 
+let seedingNow = false;
 async function seed() {
-  if (!configured()) return;
+  if (!configured() || seedingNow) return;
+  seedingNow = true;
+  try { await seedOnce(); } finally { seedingNow = false; }
+}
+async function seedOnce() {
   const flag = await pgPool.query(`SELECT 1 FROM vault_flags WHERE key = 'seeded'`);
   if (flag.rows.length) return;
   await storeReady();
@@ -360,17 +385,17 @@ async function seed() {
     'Templates/Place.md': `---\naliases: []\n---\n# Name\n\nWhat this place is, and what it means.\n`,
     ...placeNotes(),
   };
-  let wrote = 0;
-  for (const [path, text] of Object.entries(files)) {
-    if (notes.has(path)) continue; // never overwrite something already there
-    try {
-      await putNote(path, text, `Knox: start the vault (${titleOf(path)})`);
-      wrote++;
-    } catch (e) {
-      console.log(`[Knox][VAULT] Could not write ${path}:`, e.message);
-      return; // try again next start
-    }
+  // Everything goes in as one change. (Writing notes one at a time this
+  // quickly makes GitHub trip over itself.) Never overwrites a note that's
+  // already there.
+  const fresh = Object.entries(files).filter(([path]) => !notes.has(path));
+  try {
+    if (fresh.length) await writeMany(fresh, 'Knox: start the vault');
+  } catch (e) {
+    console.log('[Knox][VAULT] Could not fill the vault yet:', e.message);
+    return; // tries again at the next sync
   }
+  const wrote = fresh.length;
   await pgPool.query(`INSERT INTO vault_flags (key, value) VALUES ('seeded', $1) ON CONFLICT (key) DO NOTHING`, [String(wrote)]);
   console.log(`[Knox][VAULT] Vault started with ${wrote} notes.`);
 }
@@ -385,7 +410,7 @@ async function start() {
     if (!configured()) { console.log('[Knox][VAULT] VAULT_REPO / VAULT_TOKEN not set — vault off, using Postgres.'); return; }
     await sync();
     await seed();
-    if (!timer) timer = setInterval(() => sync().catch(() => {}), SYNC_MS());
+    if (!timer) timer = setInterval(() => sync().then(() => seed()).catch(() => {}), SYNC_MS());
   } catch (e) { console.log('[Knox][VAULT] start error:', e.message); }
 }
 

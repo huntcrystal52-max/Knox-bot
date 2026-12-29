@@ -92,6 +92,7 @@ async function supabaseRows(table) {
         headers: { apikey: key, Authorization: 'Bearer ' + key, Range: `${from}-${from + 999}`, 'Range-Unit': 'items' },
       });
     }
+    if (res.status === 416) break; // asked past the last row
     if (!res.ok) throw new Error(`${table}: Supabase said ${res.status} ${(await res.text()).slice(0, 200)}`);
     const rows = await res.json();
     all.push(...rows);
@@ -112,6 +113,7 @@ async function copyFromSupabase() {
       try {
         await client.query('BEGIN');
         await client.query(`DELETE FROM ${table}`);
+        let odd = 0;
         for (const r of rows) {
           const extra = {};
           for (const [k, v] of Object.entries(r)) if (k !== 'id' && !known.includes(k)) extra[k] = v;
@@ -120,7 +122,22 @@ async function copyFromSupabase() {
           // Supabase ids are usually numbers; if not, let Postgres number it.
           if (!Number.isInteger(Number(r.id))) { cols.shift(); vals.shift(); }
           else vals[0] = Number(r.id);
-          await client.query(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((_, i) => '$' + (i + 1)).join(', ')})`, vals);
+          // If a row has something odd in it (say, text where a number
+          // should be), keep the whole row in `extra` instead of failing.
+          await client.query('SAVEPOINT row_in');
+          try {
+            await client.query(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((_, i) => '$' + (i + 1)).join(', ')})`, vals);
+          } catch (rowErr) {
+            await client.query('ROLLBACK TO SAVEPOINT row_in');
+            odd++;
+            if (odd <= 3) console.log(`[Knox][STORE] ${table} row ${r.id} kept as-is (${rowErr.message}).`);
+            const when = isNaN(new Date(r.created_at).getTime()) ? null : r.created_at;
+            const fb = { extra: JSON.stringify(r) };
+            if (Number.isInteger(Number(r.id))) fb.id = Number(r.id);
+            if (known.includes('created_at')) fb.created_at = when;
+            const fc = Object.keys(fb);
+            await client.query(`INSERT INTO ${table} (${fc.join(', ')}) VALUES (${fc.map((_, i) => '$' + (i + 1)).join(', ')})`, fc.map(c => fb[c]));
+          }
         }
         await client.query(`SELECT setval(pg_get_serial_sequence('${table}','id'), GREATEST((SELECT coalesce(max(id), 0) FROM ${table}), 1))`);
         await client.query(`INSERT INTO store_moved (table_name, rows) VALUES ($1, $2)`, [table, rows.length]);
@@ -141,6 +158,7 @@ async function copyFromSupabase() {
 
 async function movedStatus() {
   await ready();
+  await copyFromSupabase(); // tries again for anything not across yet
   const { rows } = await pgPool.query(`SELECT table_name, rows, moved_at FROM store_moved ORDER BY table_name`);
   const counts = {};
   for (const table of Object.keys(TABLES)) {
