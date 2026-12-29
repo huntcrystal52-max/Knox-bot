@@ -267,11 +267,28 @@ function clipBody(body, max) {
   return body.length > max ? body.slice(0, max).replace(/\s+\S*$/, '') + ' …' : body;
 }
 
+// When she mentions the vault: what's in it, by folder, so he can look around
+// for real (and ask for any note by name) instead of guessing.
+function contentsList() {
+  const folders = [['Core/', 'Core'], ['People/', 'People'], ['Places/', 'Places'], ['Memories/', 'Memories'], ["Knox's Notes/", "Knox's Notes"]];
+  const lines = [];
+  for (const [prefix, label] of folders) {
+    let titles = titlesIn(prefix);
+    if (prefix === 'Memories/') titles = titles.slice(-15).reverse(); // newest first
+    lines.push(`${label}: ${titles.length ? titles.join(', ') : '(nothing yet)'}`);
+  }
+  return lines.join('\n');
+}
+
 function promptNote(userMessage, opts) {
   const found = notesFor(userMessage, { skip: ['elira', 'knox'] });
   const memories = opts && opts.recall ? memoriesFor(userMessage) : [];
-  if (!found.length && !memories.length) return '';
+  const vaultTalk = /\bvault\b/i.test(String(userMessage || '')) && notes.size > 0;
+  if (!found.length && !memories.length && !vaultTalk) return '';
   const out = [];
+  if (vaultTalk) {
+    out.push('\n\n═══ YOUR VAULT ═══\nYour Obsidian vault, kept by you and Elira — she can open it on her phone. This is everything in it right now (your Soul Kit and Pinned Truths are the core you always carry). Any note comes to you in full when its name is mentioned. Only speak about what is listed here; don\'t imagine notes that aren\'t.\n\n' + contentsList());
+  }
   if (found.length) {
     // Places are mostly room descriptions he already knows — a shorter glimpse.
     out.push('\n\n═══ FROM YOUR VAULT ═══\nNotes you and Elira keep, here because they just came up. Draw on them; don\'t recite them.\n\n'
