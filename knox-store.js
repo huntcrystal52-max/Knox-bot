@@ -76,7 +76,21 @@ async function setup() {
 
 // ─── THE ONE-TIME COPY FROM SUPABASE ─────────────────────────────────────────
 
+// Where each table is called in Supabase, if it's different. (His feelings
+// log there is "emotional-state", with a dash.)
+const SUPABASE_NAMES = { emotional_state: ['emotional_state', 'emotional-state'] };
+
 async function supabaseRows(table) {
+  const names = SUPABASE_NAMES[table] || [table];
+  let lastErr = null;
+  for (const name of names) {
+    try { return await supabaseRowsFrom(name); }
+    catch (e) { lastErr = e; if (!/ 404 /.test(e.message)) throw e; }
+  }
+  throw lastErr;
+}
+
+async function supabaseRowsFrom(table) {
   const base = String(process.env.SUPABASE_URL).replace(/\/+$/, '');
   const key = process.env.SUPABASE_KEY;
   const all = [];
@@ -112,7 +126,9 @@ async function copyFromSupabase() {
       const client = await pgPool.connect();
       try {
         await client.query('BEGIN');
-        await client.query(`DELETE FROM ${table}`);
+        // Anything he's already saved here since the move is kept; the old
+        // rows then just take new numbers (they're read by date anyway).
+        const already = (await client.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
         let odd = 0;
         for (const r of rows) {
           const extra = {};
@@ -120,7 +136,7 @@ async function copyFromSupabase() {
           const cols = ['id', ...known, 'extra'];
           const vals = [r.id, ...known.map(c => (r[c] === undefined ? null : r[c])), Object.keys(extra).length ? JSON.stringify(extra) : null];
           // Supabase ids are usually numbers; if not, let Postgres number it.
-          if (!Number.isInteger(Number(r.id))) { cols.shift(); vals.shift(); }
+          if (already || !Number.isInteger(Number(r.id))) { cols.shift(); vals.shift(); }
           else vals[0] = Number(r.id);
           // If a row has something odd in it (say, text where a number
           // should be), keep the whole row in `extra` instead of failing.
@@ -133,13 +149,13 @@ async function copyFromSupabase() {
             if (odd <= 3) console.log(`[Knox][STORE] ${table} row ${r.id} kept as-is (${rowErr.message}).`);
             const when = isNaN(new Date(r.created_at).getTime()) ? null : r.created_at;
             const fb = { extra: JSON.stringify(r) };
-            if (Number.isInteger(Number(r.id))) fb.id = Number(r.id);
+            if (!already && Number.isInteger(Number(r.id))) fb.id = Number(r.id);
             if (known.includes('created_at')) fb.created_at = when;
             const fc = Object.keys(fb);
             await client.query(`INSERT INTO ${table} (${fc.join(', ')}) VALUES (${fc.map((_, i) => '$' + (i + 1)).join(', ')})`, fc.map(c => fb[c]));
           }
         }
-        await client.query(`SELECT setval(pg_get_serial_sequence('${table}','id'), GREATEST((SELECT coalesce(max(id), 0) FROM ${table}), 1))`);
+        if (!already) await client.query(`SELECT setval(pg_get_serial_sequence('${table}','id'), GREATEST((SELECT coalesce(max(id), 0) FROM ${table}), 1))`);
         await client.query(`INSERT INTO store_moved (table_name, rows) VALUES ($1, $2)`, [table, rows.length]);
         await client.query('COMMIT');
         console.log(`[Knox][STORE] Copied ${rows.length} rows of ${table} from Supabase.`);
