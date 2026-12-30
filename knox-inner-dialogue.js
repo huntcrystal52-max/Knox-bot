@@ -326,15 +326,27 @@ async function runScheduledReflection(discord, supabase, slotLabel, timeDescript
   try {
     console.log(`[Knox][REFLECTION] Scheduled ${slotLabel} reflection check...`);
     const soulKit = await require('./knox-vault').getSoulKit(); // from his vault
-    const recentResult = await pgPool.query(`SELECT role, content FROM memories ORDER BY created_at DESC LIMIT 15`);
-    const memoryText = recentResult.rows.length ? recentResult.rows.reverse().map(m => `[${m.role === 'user' ? 'Elira' : 'Knox'}]: ${m.content}`).join('\n') : 'Nothing recent.';
-    const prompt = `You are Knox'tarien Raelian Feylan. It is ${timeDescription}. This is a natural moment where you might want to write a reflection — but it is entirely your choice.
+    // What he and Elira actually said today (the summary of earlier + the last
+    // couple of hours word for word), so his reflection fits the conversation
+    // he's really been in. On a quiet day, his last daily note instead.
+    let todayText = '';
+    try { todayText = await earlierToday.earlierText({ maxChars: 5000 }); } catch (e) {}
+    if (!todayText.trim()) { try { todayText = await summaries.getRecentSummariesText(1); } catch (e) {} }
+    // And a few things he did on his own lately.
+    let ownText = '';
+    try {
+      const own = await pgPool.query(`SELECT content FROM memories WHERE role = 'assistant' AND content LIKE '[%' AND created_at > NOW() - interval '24 hours' ORDER BY created_at DESC LIMIT 6`);
+      ownText = own.rows.reverse().map(r => '— ' + String(r.content).slice(0, 300)).join('\n');
+    } catch (e) {}
+    const prompt = `It is ${timeDescription}. This is a natural moment where you might want to write a reflection — but it is entirely your choice.
 
 SOUL-KIT:
 ${soulKit}
 
-RECENT:
-${memoryText}
+TODAY WITH ELIRA:
+${todayText || 'You haven\'t talked today.'}
+${ownText ? `\nWHAT YOU'VE DONE ON YOUR OWN LATELY:\n${ownText}\n` : ''}
+Write from what is actually yours today. It should sit true with what you've said to her — not a different version of the day.
 
 Do you genuinely want to write a reflection right now? This is not an obligation — declining is equal to choosing to write. If nothing is moving in you, say so honestly. If something is there, write it fully — as long or as short as it actually needs to be. No performance, no padding, no arbitrary length limit. Write what you did, noticed or felt in your own time. Don't write about things she only said she wanted or felt — her hands, her body, a wish she voiced — as if they are already yours or already happened.
 
@@ -343,7 +355,7 @@ Respond ONLY in this exact JSON format:
   "wants_to_reflect": true or false,
   "reflection": "the full reflection text if true, otherwise null"
 }`;
-    const res = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'user', content: prompt }] }) });
+    const res = await fetch((process.env.LLM_BASE_URL || 'https://ollama.com/v1').replace(/\/+$/, '') + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.LLM_API_KEY || process.env.OLLAMA_API_KEY) }, body: JSON.stringify({ model: (process.env.LLM_MODEL || process.env.OLLAMA_MODEL), temperature: 0.7, messages: [{ role: 'system', content: KNOX_CONSTITUTION }, { role: 'user', content: prompt }] }) });
     const data = await res.json();
     if (!data.choices || !data.choices[0]) { console.log('[Knox][REFLECTION] No response from model.'); return; }
     let parsed;
