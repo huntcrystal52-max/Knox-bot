@@ -340,14 +340,14 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
           // In the conversation itself, the photo shows with her words.
           message = `[Image](${imageUrl})${message.trim() ? ' ' + message.trim() : ''}`;
         }
-        const semanticContext = await smartRecall(forKnox);
+        const semanticContext = await smartRecall(forKnox, { chat: true });
         // This app path never logged a successful recall the way the Discord
         // path does, so there was no way to tell from the logs whether this
         // was actually finding anything. Mirroring that log here closes that
         // blind spot.
         if (semanticContext.memories.length || semanticContext.stories.length) {
           console.log(`[Knox][NEO4J] Recall (app): ${semanticContext.memories.length} memories, ${semanticContext.stories.length} stories surfaced by meaning.${describeMemorySpan(semanticContext.memories)}`);
-        } else {
+        } else if (!semanticContext.skipped) {
           console.log('[Knox][NEO4J] Recall (app): nothing surfaced for this message.');
         }
 
@@ -1209,6 +1209,11 @@ async function smartRecallCore(text, opts) {
 // Meaning-based recall plus a direct look-up by date when she names a time
 // ("Monday", "yesterday", "last night") — the first can't search by time.
 async function smartRecall(text, opts) {
+  // With recall off, chat doesn't search his memories on every message — only
+  // when she's really asking him to remember. (Naming a day still looks it up.)
+  if (opts && opts.chat && !askingToRemember(text) && !(await switchOn('recall'))) {
+    return { memories: [], stories: [], linked: [], query: String(text || ''), recallQuestion: false, dateContext: await summaries.lookupByDate(text).catch(() => null), skipped: true };
+  }
   const [core, dateContext] = await Promise.all([smartRecallCore(text, opts), summaries.lookupByDate(text)]);
   core.dateContext = dateContext;
   // Follow the threads Knox has drawn between memories — up to two steps out
@@ -1494,7 +1499,7 @@ async function generateImage(prompt) {
     });
     const data = await res.json();
     if (data.images && data.images[0]) { console.log('[Knox][IMAGE-GEN] Success!'); return data.images[0].url; }
-    console.log('[Knox][IMAGE-GEN] No images in response');
+    console.log(`[Knox][IMAGE-GEN] No images in response (status ${res.status}): ${JSON.stringify(data).slice(0, 400)}`);
     return null;
   } catch (e) { console.log('[Knox][IMAGE-GEN] Error:', e.message); return null; }
 }
@@ -3322,7 +3327,7 @@ discord.on('messageCreate', async function(message) {
     if (archiveContext) console.log('[Knox][ARCHIVE] Injecting archival context into response.');
   }
 
-  const semanticContext = await smartRecall(text);
+  const semanticContext = await smartRecall(text, { chat: true });
   if (semanticContext.memories.length || semanticContext.stories.length) {
     console.log(`[Knox][NEO4J] Recall: ${semanticContext.memories.length} memories, ${semanticContext.stories.length} stories surfaced by meaning.${describeMemorySpan(semanticContext.memories)}`);
   }
