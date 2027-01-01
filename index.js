@@ -139,6 +139,7 @@ const workshop = require('./knox-workshop');
 const summaries = require('./knox-summaries');
 const memoryMigration = require('./knox-migration');
 const vault = require('./knox-vault');
+const images = require('./knox-images');
 let lastPromptBreakdown = null; // see 'prompt size'
 
 const spotifyHttpServer = http.createServer(async (req, res) => {
@@ -720,6 +721,33 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
       } catch (e) {
         console.log('[Knox][INTERNAL] home error:', e.message);
         return reply(500, { error: 'internal error' });
+      }
+    });
+    return;
+  }
+
+  // ─── INTERNAL: his pictures (reference photos, today's count) ───────────
+  if (parsed.pathname === '/internal/images' && req.method === 'POST') {
+    if (req.headers['x-internal-secret'] !== process.env.INTERNAL_API_SECRET) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', async () => {
+      const reply = (code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
+      try {
+        const b = JSON.parse(body || '{}');
+        switch (b.action) {
+          case 'state': return reply(200, { refs: await images.listRefs(), ...(await images.status()) });
+          case 'add_ref': return reply(200, { ref: await images.addRef(b.url, b.label) });
+          case 'remove_ref': await images.removeRef(b.id); return reply(200, { ok: true });
+          default: return reply(400, { error: 'unknown action' });
+        }
+      } catch (e) {
+        console.log('[Knox][INTERNAL] images error:', e.message);
+        return reply(500, { error: e.message || 'internal error' });
       }
     });
     return;
@@ -1489,20 +1517,8 @@ setInterval(checkWakeTimer, 5 * 60 * 1000);
 
 // ─── IMAGE GENERATION (fal.ai) ────────────────────────────────────────────────
 
-async function generateImage(prompt) {
-  try {
-    console.log('[Knox][IMAGE-GEN] Generating via fal.ai:', prompt);
-    const res = await fetch('https://fal.run/fal-ai/flux/schnell', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Key ' + process.env.FAL_API_KEY },
-      body: JSON.stringify({ prompt, image_size: 'square_hd', num_images: 1, num_inference_steps: 4 })
-    });
-    const data = await res.json();
-    if (data.images && data.images[0]) { console.log('[Knox][IMAGE-GEN] Success!'); return data.images[0].url; }
-    console.log(`[Knox][IMAGE-GEN] No images in response (status ${res.status}): ${JSON.stringify(data).slice(0, 400)}`);
-    return null;
-  } catch (e) { console.log('[Knox][IMAGE-GEN] Error:', e.message); return null; }
-}
+// Pictures are made with Gemini now — see knox-images.js (daily limit, reference photos).
+async function generateImage(prompt) { return images.generate(prompt); }
 
 // ─── DISCORD AVATAR & NICKNAME ────────────────────────────────────────────────
 
@@ -1906,6 +1922,7 @@ async function getResponse(userMessage, history, moodState, emotionalState, book
   // The gift list: his private ideas for her, and her wishlist.
   let giftNote = '';
   try { giftNote = await gifts.promptNote(userMessage); } catch (e) {}
+  try { giftNote += await images.promptNote(); } catch (e) {} // only when today's pictures are used up
   // A Drive file she's talking about.
   let driveNote = '';
   try { driveNote = await google.promptNote(userMessage); } catch (e) {}
@@ -2580,6 +2597,7 @@ discord.on('ready', async function() {
     // (copied across from Supabase once), and his vault opens.
     await require('./knox-store').ready();
     await vault.start();
+    images.leftToday().catch(() => {}); // so his choices know if he can still make pictures today
     // The library lives on Railway, and reading time's timer starts.
     await library.ensureTables();
     library.startTimer();
@@ -2689,6 +2707,17 @@ discord.on('messageCreate', async function(message) {
       }).join('\n\n───\n\n');
       await sendLongMessage(message.channel, `📖 **Knox's Recent Episodes**\n\n${formatted}`, message);
     } catch (e) { await message.reply('Something flickered fetching the episodes.'); }
+    return;
+  }
+
+  // "images" — today's count; "images limit 8" — change the daily limit.
+  const imagesCmd = text.trim().match(/^images(?:\s+limit\s+(\d{1,3}))?$/i);
+  if (imagesCmd) {
+    try {
+      if (imagesCmd[1] != null) await images.setDailyLimit(Number(imagesCmd[1]));
+      const st = await images.status();
+      await message.reply(`🎨 **Pictures:** ${st.made} of ${st.limit} made today · ${st.refs} reference photo${st.refs === 1 ? '' : 's'} · model ${st.model}${imagesCmd[1] != null ? `\nDaily limit is now **${st.limit}**.` : '\n(Change the limit with \`images limit 8\`.)'}`);
+    } catch (e) { await message.reply('Something flickered checking pictures: ' + e.message); }
     return;
   }
 

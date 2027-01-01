@@ -94,7 +94,7 @@ const ACTIONS = {
   sacred: { group: 'Writing and creating', menu: 'Write something in the Sacred room in the app — reverent, unhurried; she\'ll find it there',
     how: 'Write it now, exactly as you want it to sit in that room, as long as it needs to be.', cooldown: 24 * HOUR },
   gallery: { group: 'Writing and creating', menu: 'Make an image for the gallery',
-    how: 'Describe the image vividly — mood, scene, light, feeling. This becomes the image prompt.', needs: () => env('GALLERY_CHANNEL_ID', 'FAL_API_KEY') },
+    how: 'Describe the image vividly — mood, scene, light, feeling. This becomes the image prompt.', needs: () => env('GALLERY_CHANNEL_ID') && require('./knox-images').probablyCanMake() },
   music: { group: 'Writing and creating', menu: 'Compose music',
     how: 'Describe the piece — mood, feeling, instruments. This becomes the music prompt.', needs: () => env('MUSIC_CHANNEL_ID', 'ELEVENLABS_API_KEY') },
   build: { group: 'Writing and creating', menu: 'Build something small and interactive in the Build room',
@@ -143,7 +143,7 @@ const ACTIONS = {
   set_nickname: { group: 'Yourself', menu: 'Change your nickname in the server (rare)',
     how: 'The name, one word or short name.', cooldown: 3 * DAY },
   set_avatar: { group: 'Yourself', menu: 'Make yourself a new avatar (rare)',
-    how: 'Describe the image vividly. This becomes the image prompt.', cooldown: 7 * DAY, needs: () => env('FAL_API_KEY') },
+    how: 'Describe the image vividly. This becomes the image prompt.', cooldown: 7 * DAY, needs: () => require('./knox-images').probablyCanMake() },
   propose_change: { group: 'Yourself', menu: 'Propose a change to your own code or systems in the Workshop (rare, weighty)',
     how: 'What you\'d want changed, what part of you it touches, and why it matters. The full proposal is written separately.', cooldown: 3 * DAY },
 
