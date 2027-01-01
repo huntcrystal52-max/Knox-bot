@@ -740,7 +740,7 @@ const spotifyHttpServer = http.createServer(async (req, res) => {
       try {
         const b = JSON.parse(body || '{}');
         switch (b.action) {
-          case 'state': return reply(200, { refs: await images.listRefs(), ...(await images.status()) });
+          case 'state': return reply(200, { ...(await images.status()), refs: await images.listRefs() });
           case 'add_ref': return reply(200, { ref: await images.addRef(b.url, b.label) });
           case 'remove_ref': await images.removeRef(b.id); return reply(200, { ok: true });
           default: return reply(400, { error: 'unknown action' });
