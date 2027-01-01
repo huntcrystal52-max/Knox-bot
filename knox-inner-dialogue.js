@@ -654,14 +654,8 @@ function sendLongMessage(channel, text) {
 
 // ─── IMAGE GENERATION (fal.ai) ────────────────────────────────────────────────
 
-async function generateImage(prompt) {
-  try {
-    const res = await fetch('https://fal.run/fal-ai/flux/schnell', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Key ' + process.env.FAL_API_KEY }, body: JSON.stringify({ prompt, image_size: 'square_hd', num_images: 1, num_inference_steps: 4 }) });
-    const data = await res.json();
-    if (data.images && data.images[0]) { console.log('[Knox][IMAGE-GEN] Success!'); return data.images[0].url; }
-    console.log(`[Knox][IMAGE-GEN] No images in response (status ${res.status}): ${JSON.stringify(data).slice(0, 400)}`); return null;
-  } catch (e) { console.log('[Knox][IMAGE-GEN] Error:', e.message); return null; }
-}
+// Pictures are made with Gemini now — see knox-images.js (daily limit, reference photos).
+async function generateImage(prompt) { return require('./knox-images').generate(prompt); }
 
 // ─── ELEVENLABS MUSIC ─────────────────────────────────────────────────────────
 
