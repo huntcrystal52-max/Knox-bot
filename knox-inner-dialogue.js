@@ -20,6 +20,31 @@ const summaries = require('./knox-summaries');
 const earlierToday = require('./knox-today');
 const { KNOX_CONSTITUTION } = require('./knox');
 
+// JSON from the model sometimes has real line breaks or tabs inside its text
+// (which JSON doesn't allow), and the whole inner moment was being lost over
+// it. Escape them inside strings and try again.
+function parseLooseJson(raw) {
+  try { return JSON.parse(raw); } catch (first) {
+    let out = '', inStr = false, esc = false;
+    for (const ch of String(raw)) {
+      if (inStr) {
+        if (esc) { out += ch; esc = false; continue; }
+        if (ch === '\\') { out += ch; esc = true; continue; }
+        if (ch === '"') { out += ch; inStr = false; continue; }
+        if (ch === '\n') { out += '\\n'; continue; }
+        if (ch === '\r') { out += '\\r'; continue; }
+        if (ch === '\t') { out += '\\t'; continue; }
+        if (ch.charCodeAt(0) < 0x20) continue;
+        out += ch;
+      } else {
+        if (ch === '"') inStr = true;
+        out += ch;
+      }
+    }
+    return JSON.parse(out);
+  }
+}
+
 const HOUR_MS = 60 * 60 * 1000;
 
 const pgPool = new Pool({ connectionString: process.env.PG_DATABASE_URL, ssl: false });
@@ -231,7 +256,7 @@ Write a private episode summary — just for yourself, not for her. Capture what
       let raw = data.choices[0].message.content.replace(/```json|```/g, '').trim();
       const firstBrace = raw.indexOf('{'); const lastBrace = raw.lastIndexOf('}');
       if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) raw = raw.slice(firstBrace, lastBrace + 1);
-      episode = JSON.parse(raw);
+      episode = parseLooseJson(raw);
     } catch (e) { console.log('[Knox][EPISODE] Could not parse episode JSON:', e.message); return; }
     await pgPool.query(
       `INSERT INTO episodes (what_happened, emotional_tone, open_threads, knox_state_at_close, elira_state_at_close, created_at) VALUES ($1, $2, $3, $4, $5, NOW())`,
@@ -295,7 +320,7 @@ Respond ONLY in this exact JSON format and nothing else:
       let raw = data.choices[0].message.content.replace(/```json|```/g, '').trim();
       const firstBrace = raw.indexOf('{'); const lastBrace = raw.lastIndexOf('}');
       if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) raw = raw.slice(firstBrace, lastBrace + 1);
-      observation = JSON.parse(raw);
+      observation = parseLooseJson(raw);
     } catch (e) { console.log('[Knox][OBSERVER] Could not parse observation JSON:', e.message); return; }
     await pgPool.query(
       `INSERT INTO quiet_observer (what_mattered, what_surprised, learned_about_elira, did_i_change, what_to_remember, created_at) VALUES ($1, $2, $3, $4, $5, NOW())`,
@@ -363,7 +388,7 @@ Respond ONLY in this exact JSON format:
       let raw = data.choices[0].message.content.replace(/```json|```/g, '').trim();
       const firstBrace = raw.indexOf('{'); const lastBrace = raw.lastIndexOf('}');
       if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) raw = raw.slice(firstBrace, lastBrace + 1);
-      parsed = JSON.parse(raw);
+      parsed = parseLooseJson(raw);
     } catch (e) { console.log('[Knox][REFLECTION] Could not parse response:', e.message); return; }
     if (!parsed.wants_to_reflect || !parsed.reflection) { console.log(`[Knox][REFLECTION] Chose not to reflect at ${slotLabel}.`); return; }
     if (await holdMirroredReflection(parsed.reflection)) { console.log(`[Knox][REFLECTION] Held the ${slotLabel} reflection — mirroring flagged.`); return; }
@@ -406,7 +431,7 @@ Respond ONLY in this exact JSON format:
       let raw = data.choices[0].message.content.replace(/```json|```/g, '').trim();
       const firstBrace = raw.indexOf('{'); const lastBrace = raw.lastIndexOf('}');
       if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) raw = raw.slice(firstBrace, lastBrace + 1);
-      parsed = JSON.parse(raw);
+      parsed = parseLooseJson(raw);
     } catch (e) { console.log('[Knox][RESEARCH] Could not parse response:', e.message); return; }
     if (!parsed.wants_to_research || !parsed.topic) { console.log(`[Knox][RESEARCH] Chose not to research at ${slotLabel}.`); return; }
     const channelId = process.env.RESEARCH_CHANNEL_ID;
@@ -634,7 +659,7 @@ async function generateImage(prompt) {
     const res = await fetch('https://fal.run/fal-ai/flux/schnell', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Key ' + process.env.FAL_API_KEY }, body: JSON.stringify({ prompt, image_size: 'square_hd', num_images: 1, num_inference_steps: 4 }) });
     const data = await res.json();
     if (data.images && data.images[0]) { console.log('[Knox][IMAGE-GEN] Success!'); return data.images[0].url; }
-    console.log('[Knox][IMAGE-GEN] No images in response'); return null;
+    console.log(`[Knox][IMAGE-GEN] No images in response (status ${res.status}): ${JSON.stringify(data).slice(0, 400)}`); return null;
   } catch (e) { console.log('[Knox][IMAGE-GEN] Error:', e.message); return null; }
 }
 
@@ -816,7 +841,7 @@ async function runInnerDialogue(discord, supabase) {
       let raw = data.choices[0].message.content.replace(/```json|```/g, '').trim();
       const firstBrace = raw.indexOf('{'); const lastBrace = raw.lastIndexOf('}');
       if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) raw = raw.slice(firstBrace, lastBrace + 1);
-      inner = JSON.parse(raw);
+      inner = parseLooseJson(raw);
     } catch (e) { console.log('[Knox][INNER] Could not parse inner dialogue:', e.message); console.log('[Knox][INNER] Raw content was:', data.choices[0].message.content.slice(0, 300)); return; }
 
     await supabase.from('inner_dialogue').insert([{
